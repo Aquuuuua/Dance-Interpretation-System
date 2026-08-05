@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>用户APP · 现场执行 · 机器人赛会演艺</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/common.css">
+<style>
+  .applayout { display:grid; grid-template-columns: 420px 1fr; gap:26px; padding:0 32px 30px; align-items:start; }
+  @media (max-width:980px){ .applayout{grid-template-columns:1fr;} }
+  .screen { display:none; flex-direction:column; gap:14px; height:100%; }
+  .screen.active { display:flex; }
+  .proglistitem { background:var(--panel); border:1px solid var(--border-soft); border-radius:12px; padding:12px 14px; display:flex; justify-content:space-between; align-items:center; cursor:pointer;}
+  .proglistitem.sel { border-color:var(--accent); background:var(--accent-soft);}
+  .proglistitem .pn { font-weight:700; font-size:13px; }
+  .proglistitem .pm { font-size:11px; color:var(--text-faint); margin-top:2px;}
+  .slotcard { background:var(--panel); border:1px solid var(--border-soft); border-radius:12px; padding:10px 12px; display:flex; align-items:center; justify-content:space-between; gap:8px;}
+  .slotcard .sn { font-weight:700; font-size:12.5px; }
+  .slotcard .ss { font-size:10.5px; color:var(--text-faint); }
+  .bigbtn { flex:1; padding:16px 8px; border-radius:14px; font-weight:800; font-size:13px; border:1px solid var(--border); background:var(--panel); color:var(--text); }
+  .bigbtn.go { background: var(--ok); color:#04150a; border-color:var(--ok);}
+  .bigbtn.pause { background: var(--warn); color:#251400; border-color:var(--warn);}
+  .bigbtn.stop { background: var(--danger); color:#210505; border-color:var(--danger);}
+  .devrow { background:var(--panel); border:1px solid var(--border-soft); border-radius:12px; padding:10px 12px; }
+  .devrow .top { display:flex; justify-content:space-between; align-items:center; font-size:12px; font-weight:700; }
+  .devmeter { height:6px; border-radius:99px; background:var(--border-soft); margin-top:8px; overflow:hidden;}
+  .devmeter > span { display:block; height:100%; }
+  .miniswitch { width:34px; height:18px; border-radius:99px; background:var(--accent-soft); border:1px solid var(--accent); position:relative; cursor:pointer; flex-shrink:0;}
+  .miniswitch .k { width:14px; height:14px; border-radius:50%; background:var(--accent); position:absolute; top:1px; left:1px; transition:.2s;}
+  .miniswitch.off { background:var(--panel-2); border-color:var(--border);}
+  .miniswitch.off .k { left:calc(100% - 15px); background:var(--text-faint);}
+</style>
+</head>
+<body class="theme-dark">
+
+  <div class="topbar">
+    <div class="brandblock">
+      <span class="eyebrow">用户APP / 现场执行人员</span>
+      <h1 class="pagetitle">现场执行控制台<small>节目选择 → 机器人位号关联 → 离线包下发 → 执行信令与位置微调</small></h1>
+    </div>
+    <div class="topnav">
+      <a class="navlink" href="../index.html">← 返回总览</a>
+      <a class="navlink" href="08-program-list.html">节目库列表</a>
+    </div>
+  </div>
+
+  <div class="applayout">
+    <!-- 手机模拟 -->
+    <div class="phone-frame">
+      <div class="phone-screen">
+        <div class="phone-statusbar"><span>现场执行 APP</span><span>21:04</span></div>
+        <div class="phone-body">
+
+          <!-- 屏幕1：节目选择 -->
+          <div class="screen active" id="scr1">
+            <div class="panel-title" style="font-size:10.5px;">节目库实时查询</div>
+            <div style="font-size:15px; font-weight:800; margin:-4px 0 6px;">选择待执行节目</div>
+            <div id="progPickList" style="display:flex; flex-direction:column; gap:8px;"></div>
+            <button class="btn primary" style="margin-top:auto;" onclick="goScreen(2)">下一步：关联机器人 →</button>
+          </div>
+
+          <!-- 屏幕2：位号关联 -->
+          <div class="screen" id="scr2">
+            <div class="panel-title" style="font-size:10.5px;">机器人位号关联</div>
+            <div style="font-size:15px; font-weight:800; margin:-4px 0 6px;" id="scr2title">启航开幕式群舞 · 5 个位号</div>
+            <div id="slotBindList" style="display:flex; flex-direction:column; gap:8px;"></div>
+            <button class="btn primary" style="margin-top:auto;" id="pushPkgBtn" onclick="pushPackage()">触发离线包下发</button>
+          </div>
+
+          <!-- 屏幕3：执行控制台 -->
+          <div class="screen" id="scr3">
+            <div class="panel-title" style="font-size:10.5px;">现场执行信令</div>
+            <div class="btnrow">
+              <button class="bigbtn go" onclick="signal('开始')">▶ 开始</button>
+              <button class="bigbtn pause" onclick="signal('暂停')">⏸ 暂停</button>
+            </div>
+            <div class="btnrow">
+              <button class="bigbtn stop" onclick="signal('急停')">■ 急停</button>
+              <button class="bigbtn" onclick="signal('校时')">⏱ 校时</button>
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px;">
+              <div class="panel-title" style="font-size:10.5px;">位置偏差监控</div>
+              <label style="display:flex; align-items:center; gap:6px; font-size:10.5px; color:var(--text-dim); font-weight:700;">
+                自主纠偏
+                <span class="miniswitch" id="autoFixSwitch"><span class="k"></span></span>
+              </label>
+            </div>
+            <div id="devList" style="display:flex; flex-direction:column; gap:8px; overflow-y:auto; max-height:230px;"></div>
+          </div>
+
+        </div>
+        <div class="phone-tabbar">
+          <div class="ptab active" data-scr="1">① 节目</div>
+          <div class="ptab" data-scr="2">② 位号关联</div>
+          <div class="ptab" data-scr="3">③ 执行/微调</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 说明面板 -->
+    <div class="panel">
+      <div class="panel-title">当前屏幕说明</div>
+      <div id="explainBox" style="font-size:13px; color:var(--text-dim); line-height:1.9; margin-top:10px;"></div>
+      <div class="panel-title" style="margin-top:20px;">对应数据实体</div>
+      <div id="entityBox" style="font-size:12px; color:var(--text-faint); margin-top:8px; line-height:1.8;"></div>
+      <button class="btn ghost" style="margin-top:18px;" onclick="resetDemo()">重置演示</button>
+    </div>
+  </div>
+
+  <div class="hint-bar"><span><b>提示：</b>自主纠偏与手动归位可并存：自动纠偏为兜底策略，手动归位为现场人工介入手段。</span></div>
+
+  <script src="../js/common.js"></script>
+  <script>
+    const programs = [
+      {id:'PRG-0002', name:'节庆巡游互动秀', count:3, cues:2},
+      {id:'PRG-0003', name:'夜场灯光谢幕', count:5, cues:6},
+      {id:'PRG-0001', name:'启航开幕式群舞', count:5, cues:4},
+    ];
+    let selectedProg = programs[2];
+    function renderProgPick() {
+      document.getElementById('progPickList').innerHTML = programs.map(p=>`
+        <div class="proglistitem ${p.id===selectedProg.id?'sel':''}" data-id="${p.id}">
+          <div><div class="pn">${p.name}</div><div class="pm">机器人 ${p.count} 台 · 灯光提示 ${p.cues} 点 · 已完成</div></div>
+          <span class="badge accent">选择</span>
+        </div>`).join('');
+      document.querySelectorAll('.proglistitem').forEach(el=>el.addEventListener('click', ()=>{
+        selectedProg = programs.find(p=>p.id===el.getAttribute('data-id'));
+        renderProgPick(); buildSlots(); toast('已选择节目：'+selectedProg.name);
+      }));
+    }
+    renderProgPick();
+
+    const robotPool = ['G1-A0031','G1-A0032','G1-A0033','G1-A0035','G1-A0036','G1-A0037'];
+    let slots = [];
+    function buildSlots() {
+      slots = Array.from({length: selectedProg.count}).map((_,i)=>({no:(i+1)+'号位', robot: null, pkg:'未下发'}));
+      document.getElementById('scr2title').textContent = `${selectedProg.name} · ${selectedProg.count} 个位号`;
+      renderSlots();
+    }
+    function renderSlots() {
+      document.getElementById('slotBindList').innerHTML = slots.map((s,i)=>`
+        <div class="slotcard">
+          <div><div class="sn">${s.no}</div><div class="ss">robot_id：${s.robot||'未关联'} · package_status：${s.pkg}</div></div>
+          <button class="btn small ${s.robot?'ghost':'primary'}" data-i="${i}">${s.robot?'重新关联':'关联机器人'}</button>
+        </div>`).join('');
+      document.querySelectorAll('#slotBindList button').forEach(btn=>{
+        btn.addEventListener('click', ()=>{
+          const i = +btn.getAttribute('data-i');
+          slots[i].robot = robotPool[i % robotPool.length];
+          renderSlots(); toast(slots[i].no+' 已关联 '+slots[i].robot);
+        });
+      });
+    }
+    buildSlots();
+
+    function pushPackage() {
+      if (slots.some(s=>!s.robot)) { toast('请先完成所有位号关联'); return; }
+      slots.forEach(s=>s.pkg='下发中'); renderSlots();
+      toast('离线包下发中（动作数据+音乐）…');
+      setTimeout(()=>{ slots.forEach(s=>s.pkg='已下发'); renderSlots(); toast('离线包下发完成，可进入执行/微调'); }, 1200);
+    }
+
+    function signal(name) { toast('现场执行信令：'+name); }
+
+    let deviations = [];
+    function buildDeviations() {
+      deviations = slots.map(s => ({ no:s.no, robot:s.robot, dev: +(Math.random()*14).toFixed(1) }));
+    }
+    function renderDev() {
+      document.getElementById('devList').innerHTML = deviations.map((d,i)=>{
+        const level = d.dev > 8 ? 'danger' : d.dev > 4 ? 'warn' : 'ok';
+        const color = level==='danger' ? 'var(--danger)' : level==='warn' ? 'var(--warn)' : 'var(--ok)';
+        return `<div class="devrow">
+          <div class="top"><span>${d.no} · ${d.robot||'—'}</span><span style="color:${color}">${d.dev}cm</span></div>
+          <div class="devmeter"><span style="width:${Math.min(d.dev*6,100)}%; background:${color}"></span></div>
+          ${level!=='ok' ? `<button class="btn small ghost" style="width:100%; margin-top:8px;" data-i="${i}">手动归位</button>` : ''}
+        </div>`;
+      }).join('');
+      document.querySelectorAll('#devList button').forEach(btn=>{
+        btn.addEventListener('click', ()=>{
+          const i = +btn.getAttribute('data-i');
+          toast('已下发归位指令：'+deviations[i].no);
+          deviations[i].dev = +(Math.random()*2).toFixed(1);
+          renderDev();
+        });
+      });
+    }
+
+    document.querySelectorAll('.ptab').forEach(tab=>{
+      tab.addEventListener('click', ()=> goScreen(+tab.getAttribute('data-scr')));
+    });
+    function goScreen(n) {
+      document.querySelectorAll('.screen').forEach((s,i)=>s.classList.toggle('active', i===n-1));
+      document.querySelectorAll('.ptab').forEach(t=>t.classList.toggle('active', +t.getAttribute('data-scr')===n));
+      if (n===3) { buildDeviations(); renderDev(); }
+      updateExplain(n);
+    }
+
+    const explainTexts = {
+      1: '现场执行人员打开APP，实时查询节目库中可执行的节目。点击某个节目即完成选择，进入位号关联环节。',
+      2: '将节目中的逻辑「机器人位号」逐一绑定到现场实际在场的机器人实体，全部关联完成后触发该位号对应的舞蹈动作数据 + 音乐离线包下发到机器人本地存储。',
+      3: '现场执行信令控制表演的开始/暂停/急停/校时；下方实时展示每台机器人相对预设站位的位置偏差，偏差较大时可手动下发「归位」指令，也可开启机器人自主检测偏离并自动归位（二者可并存，自动纠偏为兜底）。',
+    };
+    const entityTexts = {
+      1: 'PROGRAM（只读）',
+      2: 'PROGRAM_ROBOT_LINK：program_id / robot_slot_no / robot_id / package_status',
+      3: 'ROBOT.current_location 偏差上报 · 现场信令（开始/暂停/急停/校时） · 归位指令下发',
+    };
+    function updateExplain(n) {
+      document.getElementById('explainBox').textContent = explainTexts[n];
+      document.getElementById('entityBox').textContent = entityTexts[n];
+    }
+    updateExplain(1);
+
+    const autoSw = document.getElementById('autoFixSwitch');
+    autoSw.addEventListener('click', () => { autoSw.classList.toggle('off'); toast('自主纠偏已' + (autoSw.classList.contains('off') ? '关闭' : '开启')); });
+
+    function resetDemo() { location.reload(); }
+  </script>
+</body>
+</html>

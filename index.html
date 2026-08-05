@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>机器人赛会演艺 · 需求原型总览</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="css/common.css">
+<style>
+  .hero { padding: 0 32px; }
+  .archrow { display:grid; grid-template-columns: repeat(3,1fr); gap:16px; margin-top: 6px;}
+  @media (max-width: 900px){ .archrow{grid-template-columns:1fr;} }
+  .archcard { background: var(--panel-2); border:1px solid var(--border-soft); border-radius: 12px; padding:14px 16px;}
+  .archcard h4 { margin:0 0 6px; font-size:13.5px; }
+  .archcard p { margin:0; font-size:12px; color:var(--text-dim); line-height:1.6;}
+  .rolebar { display:flex; gap:10px; flex-wrap:wrap; margin-top:14px;}
+  .rolechip { display:flex; align-items:center; gap:7px; font-size:12px; font-weight:700; padding:7px 12px; border-radius:999px; border:1px solid var(--border); background:var(--panel);}
+  .rolechip i { width:9px; height:9px; border-radius:50%; display:inline-block; }
+  .pagegrid { display:grid; grid-template-columns: repeat(3, 1fr); gap: 18px; padding: 6px 32px 10px; }
+  @media (max-width: 1100px){ .pagegrid{grid-template-columns: repeat(2,1fr);} }
+  @media (max-width: 720px){ .pagegrid{grid-template-columns: 1fr;} }
+  .pagecard { background: var(--panel); border:1px solid var(--border); border-radius:16px; padding:18px; box-shadow: var(--shadow); display:flex; flex-direction:column; gap:10px; position:relative; }
+  .pagecard .idx { position:absolute; top:16px; right:18px; font-size:34px; font-weight:800; color: var(--border-soft); }
+  .pagecard h3 { margin:0; font-size:16px; }
+  .pagecard .tags { display:flex; gap:6px; flex-wrap:wrap; }
+  .pagecard p.desc { font-size:12.5px; color:var(--text-dim); line-height:1.7; margin:0; min-height:64px;}
+  .pagecard .entities { font-size:11px; color:var(--text-faint); line-height:1.6; }
+  .pagecard .go { margin-top:auto; }
+  .section-label { padding: 30px 32px 4px; font-size:11px; letter-spacing:.12em; text-transform:uppercase; color:var(--accent); font-weight:800;}
+  .flowstrip { display:flex; align-items:center; gap:8px; overflow-x:auto; padding: 4px 32px 26px; }
+  .flowstep { flex-shrink:0; background:var(--panel); border:1px solid var(--border); border-radius: 10px; padding: 8px 14px; font-size:12px; font-weight:700; white-space:nowrap;}
+  .flowarrow { color: var(--text-faint); flex-shrink:0; }
+</style>
+</head>
+<body class="theme-light">
+
+  <div class="topbar">
+    <div class="brandblock">
+      <span class="eyebrow">机器人赛会演艺 · 场景需求分析</span>
+      <h1 class="pagetitle">关键页面清单 &amp; 交互原型
+        <small>依据《机器人赛会演艺需求分析》整理 · 全部页面均为可点击的静态HTML演示，不联真实数据</small>
+      </h1>
+    </div>
+    <div class="topnav">
+      <span class="pill-btn active">总览</span>
+      <a class="pill-btn" href="pages/09-app-onsite.html">用户 APP</a>
+      <a class="pill-btn" href="pages/08-program-list.html">后台管理平台</a>
+    </div>
+  </div>
+
+  <div class="section-label">关键页面（2 项，其余暂时收起）</div>
+  <div class="pagegrid">
+
+    <div class="pagecard">
+      <span class="idx">01</span>
+      <div class="tags"><span class="badge">编排人员</span><span class="badge accent">入口 A</span></div>
+      <h3>舞蹈库生成与管理</h3>
+      <p class="desc">即人体动作序列工作台 + 机器人动作序列工作台：先剪辑人体动作序列并选定音乐，据此生成机器人映射序列，仿真校验通过后自动产出可复用的舞蹈条目。</p>
+      <div class="entities">对应实体：HUMAN_ACTION_SEQUENCE、ROBOT_ACTION_SEQUENCE、DANCE</div>
+      <div class="go"><a class="btn primary" href="pages/03-human-sequence-editor.html">进入原型 →</a></div>
+    </div>
+
+    <div class="pagecard">
+      <span class="idx">02</span>
+      <div class="tags"><span class="badge">编排人员</span><span class="badge accent">队形+轨道</span></div>
+      <h3>节目库生成与管理</h3>
+      <p class="desc">在舞蹈库基础上整合队形编排链路（多队形依次切换、自动计算移动路径）与机器人指令轨道铺设（音乐时间轴对照 + 舞蹈库拖拽指定）。</p>
+      <div class="entities">对应实体：PROGRAM、ROBOT_TRACK、TRACK_TEMPLATE</div>
+      <div class="go"><a class="btn primary" href="pages/07-program-builder.html">进入原型 →</a></div>
+    </div>
+
+  </div>
+
+  <div class="hint-bar">
+    <span><b>说明：</b>本原型为需求分析配套的低保真交互演示，聚焦页面结构、字段与操作路径，不代表最终视觉设计。</span>
+    <span><b>数据：</b>所有列表与状态均为前端模拟数据，刷新后重置。</span>
+  </div>
+
+  <script src="js/common.js"></script>
+</body>
+</html>

@@ -1,0 +1,944 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>机器人动作序列工作台 · 机器人赛会演艺</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/common.css">
+<style>
+  .layout2 { display:grid; grid-template-columns: 300px 1fr 300px; gap:18px; padding:0 32px 8px; }
+  @media (max-width:1150px){ .layout2{grid-template-columns:1fr;} }
+  .sourcecard { border:1px solid var(--border-soft); border-left:3px solid var(--accent); border-radius:12px; padding:16px 18px; background:var(--panel-2); margin-bottom:16px; display:block; text-decoration:none; color:inherit; cursor:pointer; transition:border-color .15s; }
+  .sourcecard:hover { border-color:var(--accent); }
+  .sourcecard .tagpill { display:inline-flex; padding:4px 10px; border-radius:999px; background:var(--accent-soft); color:var(--accent); font-size:10.5px; font-weight:800; margin-bottom:8px; }
+  .sourcegrid { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:16px; }
+  .previewsplit { display:flex; gap:10px; }
+  .previewbox { background:#04070d; border-radius:14px; height:300px; position:relative; display:flex; align-items:center; justify-content:center; overflow:hidden; flex:1; min-width:0; }
+  .previewbox .tag, .previewbox .badge { position:absolute; top:12px; left:12px; }
+  .previewbox .label { position:absolute; bottom:12px; right:14px; font-size:11px; color:var(--text-faint); max-width:70%; text-align:right; }
+  .previewclose { position:absolute; top:10px; right:10px; width:22px; height:22px; border-radius:50%; background:rgba(4,7,13,.75); color:#fff; border:1px solid rgba(255,255,255,.25); font-size:11px; line-height:1; cursor:pointer; z-index:5; display:flex; align-items:center; justify-content:center; }
+  .previewtabs { position:absolute; top:0; left:0; right:0; display:flex; gap:2px; padding:6px 6px 0; z-index:6; }
+  .previewtabs .previewtab { padding:6px 10px; border-radius:8px 8px 0 0; border:1px solid var(--border-soft); border-bottom:none; background:rgba(4,7,13,.6); color:var(--text-faint); font-size:11px; font-weight:700; cursor:pointer; display:flex; align-items:center; gap:6px; }
+  .previewtabs .previewtab.active { background:#0c1220; color:var(--text); border-color:var(--accent); }
+  .tabpage { position:absolute; left:0; right:0; bottom:0; top:34px; display:flex; align-items:center; justify-content:center; }
+  .previewclose:hover { background:rgba(239,91,91,.65); border-color:rgba(239,91,91,.8); }
+  #rLaneHuman .track-block { cursor:pointer; }
+  .pipeline { margin-top:18px; }
+  .pipesteps { display:flex; flex-direction:column; gap:8px; margin-top:10px;}
+  .pipestep { display:flex; align-items:center; gap:10px; font-size:12.5px; color:var(--text-dim); }
+  .pipestep .idxc { width:20px;height:20px;border-radius:50%; border:1px solid var(--border); display:flex; align-items:center; justify-content:center; font-size:10px; font-weight:800; flex-shrink:0;}
+  .pipestep.done .idxc { background: var(--ok); border-color:var(--ok); color:#04150a;}
+  .pipestep.active .idxc { background: var(--accent); border-color:var(--accent); color:#04150a;}
+  .modelpicker { display:flex; gap:8px; margin-top:10px; }
+  .modelpicker .mbtn { flex:1; padding:9px 6px; border-radius:10px; border:1px solid var(--border); background:var(--panel-2); color:var(--text-dim); font-size:11.5px; font-weight:700; text-align:center; cursor:pointer; }
+  .modelpicker .mbtn.active { border-color:var(--accent); background:var(--accent-soft); color:var(--accent); }
+  .stagehead { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:16px; }
+  .stagehead .stagebadge { width:20px; height:20px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:800; border:1px solid var(--border); flex-shrink:0; }
+  .stagehead .stagebadge.done { background:var(--ok); border-color:var(--ok); color:#04150a; }
+  .rlane-empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-size:12px; color:var(--text-faint); }
+  .rflow { position:absolute; inset:0; display:flex; border-radius:10px; overflow:hidden; }
+  .rflow .rseg { position:relative; display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:700; color:#04150a; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding:0 4px; }
+  .rflow .rseg::after { content:''; position:absolute; right:0; top:0; bottom:0; width:1px; background:rgba(4,7,13,.28); }
+  .rflow .rseg:last-child::after { display:none; }
+  #seqTimelineWrap { overflow-x:auto; }
+  #seqTimelineInner { position:relative; }
+  #seqTimelineInner .track-label { position:sticky; left:0; z-index:2; background:var(--panel); padding-right:4px; }
+  .grid-overlay-r { position:absolute; left:96px; right:0; pointer-events:none; z-index:3; }
+  .grid-overlay-r .gline { position:absolute; top:0; bottom:0; width:1px; background: rgba(255,255,255,.14); }
+  .grid-overlay-r .gline.first { background: rgba(255,255,255,.32); width:2px; }
+  .playhead-overlay-r { position:absolute; width:2px; background:#5ec8ff; box-shadow:0 0 8px rgba(94,200,255,.7); pointer-events:none; z-index:8; }
+  .playhead-handle-r {
+    position:absolute; top:-13px; left:50%; transform:translateX(-50%);
+    width:16px; height:13px; background:#5ec8ff;
+    clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%);
+    cursor: ew-resize; pointer-events:auto;
+  }
+  .playhead-tc-r {
+    position:absolute; bottom:100%; left:50%; transform:translateX(-50%); margin-bottom:5px;
+    background:#5ec8ff; color:#04150a; font-size:10px; font-weight:800;
+    padding:2px 7px; border-radius:4px; white-space:nowrap; pointer-events:none;
+  }
+  #timeRulerR { cursor: ew-resize; }
+  /* 音乐参考的选择交互：与人体动作序列工作台完全一致的一套逻辑（全曲选择器 + 段落模板锁定/Shift 扩展 + 解锁自由选择） */
+  .rangerow { display:flex; gap:8px; }
+  .rangerow .field { flex:1; margin-bottom:0; }
+  .locknote { font-size:11px; color:var(--text-faint); margin-top:6px; display:flex; align-items:center; gap:5px; }
+  .locknote.on { color: var(--accent); }
+  .chiprow { display:flex; flex-wrap:wrap; gap:6px; }
+  .sectionchip { font-size:11px; padding:6px 10px; border-radius:999px; border:1px solid var(--border); background:var(--panel-2); color:var(--text-dim); cursor:pointer; }
+  .sectionchip.in-range { background:var(--accent-soft); color:var(--accent); border-color:var(--accent); font-weight:700; }
+  .selhint { font-size:11px; color:var(--text-faint); margin-top:8px; line-height:1.6; }
+  .music-sections { position:absolute; inset:0; display:flex; z-index:1; }
+  .music-sections div { border-right:1px solid rgba(255,255,255,.06); font-size:9.5px; color:var(--text-faint); display:flex; align-items:flex-start; padding:4px 6px; box-sizing:border-box; }
+  .music-wave { position:absolute; left:0; right:0; bottom:0; height:44px; display:flex; align-items:flex-end; gap:2px; padding:0 2px; z-index:1; }
+  .music-wave .wb { flex:1; background: rgba(154,123,255,.45); border-radius:1px 1px 0 0; }
+  .trim-mask { position:absolute; top:0; bottom:0; left:0; background: rgba(4,7,13,.72); z-index:3; }
+  .trim-mask.right { left:auto; right:0; }
+  .trim-window { position:absolute; top:0; bottom:0; border-left:2px solid var(--accent); border-right:2px solid var(--accent); background: rgba(45,214,196,.06); z-index:3; cursor:grab; }
+  .trim-window:active { cursor:grabbing; }
+  .trim-handle { position:absolute; top:0; bottom:0; width:14px; margin-left:-7px; cursor: ew-resize; z-index:4; display:flex; align-items:center; justify-content:center; }
+  .trim-handle::after { content:''; width:4px; height:26px; border-radius:3px; background: var(--accent); box-shadow:0 0 0 2px rgba(4,7,13,.6); }
+  .trim-handle.locked { cursor: default; opacity:.5; }
+  .trim-time { position:absolute; bottom:2px; font-size:9px; font-weight:800; color: var(--accent); background: rgba(4,7,13,.7); padding:1px 4px; border-radius:4px; z-index:4; white-space:nowrap; }
+  .trim-time.start { transform: translateX(2px); }
+  .trim-time.end { transform: translateX(-100%) translateX(-2px); }
+  .track-lane.ruler-lane { background:transparent; border:none; overflow:visible; height:24px; }
+  .stagestrip { display:flex; align-items:center; gap:6px; margin-bottom:14px; flex-wrap:wrap; }
+  .stagestrip .stagearrow { color:var(--text-faint); font-size:12px; }
+  .stagestrip .stagechip { padding:4px 10px; border-radius:999px; border:1px solid var(--border); font-size:11.5px; color:var(--text-faint); }
+  .stagestrip .stagechip.current { border-color:var(--accent); color:var(--accent); background:var(--accent-soft); font-weight:700; }
+  .stagestrip .stagechip.done { border-color:var(--ok); color:var(--ok); background:rgba(61,220,132,.08); }
+</style>
+</head>
+<body class="theme-dark">
+
+  <div class="topbar">
+    <div class="brandblock">
+      <span class="eyebrow">后台管理平台 / 动作设计与编排人员</span>
+      <h1 class="pagetitle">机器人动作序列工作台<small>ROBOT_ACTION_SEQUENCE · 仅承接人体动作序列工作台提交的转化结果，提交至机器人仿真质检口</small></h1>
+    </div>
+    <div class="topnav">
+      <a class="navlink" href="../index.html">← 返回总览</a>
+      <a class="navlink" href="03-human-sequence-editor.html">人体动作序列工作台</a>
+      <button class="pill-btn primary" id="submitSimBtn" disabled title="请先在左侧生成机器人动作序列">提交机器人仿真 →</button>
+    </div>
+  </div>
+
+  <div class="layout2">
+    <!-- 左：来源与设置（B 只能由 A 提交进入，不提供独立创建入口） -->
+    <div class="panel">
+      <a class="sourcecard" href="03-human-sequence-editor.html" title="点击返回人体动作序列工作台编辑">
+        <div class="tagpill">来自人体动作序列工作台</div>
+        <div style="font-size:14px; font-weight:700; margin-top:8px;" id="fromSeqName">开场·群舞转圈摆手</div>
+        <div style="font-size:11.5px; color:var(--text-faint); margin-top:6px;">source_human_sequence_id：HSQ-20260731-014</div>
+      </a>
+      <div class="field" style="margin-top:14px;"><label>sequence_name（本次生成的机器人动作序列名称，随机型自动区分，可再编辑）</label><input type="text" value="" id="seqNameR"></div>
+
+      <div class="stagehead" style="margin-top:16px;">
+        <div class="panel-title">① 选择机型 robot_model</div>
+        <span class="stagebadge" id="stage1Badge">1</span>
+      </div>
+      <div class="modelpicker" id="modelPicker"></div>
+      <p class="panel-note" id="modelNote" style="margin-top:6px;"></p>
+
+      <div class="field" style="margin-top:16px;">
+        <label>music_id 选定音乐（随来源继承，修改逻辑与人体动作序列工作台一致）</label>
+        <select id="musicSel"></select>
+      </div>
+      <div class="field" id="manualBpmField" style="display:none;">
+        <label>节拍参考 BPM（无音乐时手动指定）</label>
+        <input type="number" id="manualBpmInput" value="120" min="40" max="240">
+      </div>
+      <button type="button" class="btn small ghost" id="toggleMusicEditBtn" style="margin-top:10px; padding:4px 10px;">修改音乐片段 ▾</button>
+      <div id="musicEditWrap" style="display:none; margin-top:8px;">
+        <div id="segmentTemplateBlock">
+          <div class="panel-title">音乐片段参考选择</div>
+          <div class="field" style="margin-top:10px;">
+            <label>music_segment_ref 时间段模板</label>
+            <div class="chiprow" id="sectionChips"></div>
+            <div class="selhint" id="selHint">已锁定：前奏（Shift+点击可扩展区间）</div>
+            <button type="button" class="btn small ghost" id="unlockBtn" style="width:100%; margin-top:8px;">解锁 · 自由选择</button>
+          </div>
+        </div>
+        <p class="panel-note" id="noMusicHint" style="display:none;">未使用音乐：可直接设置开始/结束时间，节拍按手动 BPM 生成。</p>
+        <div class="rangerow">
+          <div class="field"><label>开始时间</label><input type="text" id="startInput" value="0:00"></div>
+          <div class="field"><label>结束时间</label><input type="text" id="endInput" value="0:00"></div>
+        </div>
+        <div class="locknote" id="musicLockNote"></div>
+      </div>
+
+      <div class="field" style="margin-top:18px;"><label>editor_id</label><input type="text" value="张编排" disabled></div>
+      <p class="panel-note">本页面没有独立入口，只能在「人体动作序列工作台」里生成本地预览且确认无误后，通过「提交转化」跳转进入。</p>
+    </div>
+
+    <!-- 中：预览 + 时间轴 -->
+    <div class="panel">
+      <div class="stagestrip" id="stageStrip">
+        <span class="stagechip" id="stripStage1">① 选择机型</span>
+        <span class="stagearrow">→</span>
+        <span class="stagechip" id="stripStage2">② 生成机器人动作序列</span>
+        <span class="stagearrow">→</span>
+        <span class="stagechip" id="stripStage3">③ 提交机器人仿真</span>
+        <span class="stagearrow">→</span>
+        <span class="stagechip" id="stripStage4">④ BeyondMimic 训练处理</span>
+      </div>
+      <div class="panel-head">
+        <div><div class="panel-title">Motion Preview</div><div class="panel-sub" id="previewSub">机器人重定向骨架预览（待生成）</div></div>
+        <div style="display:flex; align-items:center; gap:10px;">
+          <a class="btn small" id="backToEditorLink" href="03-human-sequence-editor.html" style="display:none; color:var(--warn); border-color:var(--warn); background:rgba(245,166,35,.08);">不满意？← 返回剪辑器修改</a>
+          <span class="badge" id="seqStatusBadge">待生成</span>
+        </div>
+      </div>
+      <div class="previewsplit">
+        <div class="previewbox" id="humanRefBox" style="display:none;">
+          <span class="badge accent">HUMAN · 参考</span>
+          <canvas id="humanRefCanvas" style="width:100%;height:100%;"></canvas>
+          <span class="label" id="humanRefLabel">人体原子动作参考</span>
+          <button type="button" class="previewclose" id="closeHumanRefBtn" title="关闭人体参考预览">✕</button>
+        </div>
+        <div class="previewbox" id="robotPreviewBox">
+          <div class="previewtabs" id="robotPreviewTabs">
+            <button type="button" class="previewtab active" data-tab="robot">动作预览</button>
+            <button type="button" class="previewtab" data-tab="sim" id="simTabBtnR">仿真预览</button>
+            <button type="button" class="previewtab" data-tab="trained" id="bmTabBtnR">训练后回放</button>
+          </div>
+          <div class="tabpage" id="robotTabPage">
+            <span class="tag badge accent" id="previewTag">未生成</span>
+            <canvas id="robotSkel" style="width:100%;height:100%; display:none;"></canvas>
+            <div class="rlane-empty" id="previewEmpty">请先在左侧选择机型，再到下方 PIPELINE 处点击「生成机器人动作序列」</div>
+          </div>
+          <div class="tabpage" id="simTabPageR" style="display:none;">
+            <span class="badge ok">SIM · 仿真回放</span>
+            <canvas id="simPreviewCanvas" style="width:100%;height:100%; display:none;"></canvas>
+            <div class="rlane-empty" id="simTabEmptyR">尚未提交仿真 · 点击右侧「③ 提交机器人仿真」开始</div>
+          </div>
+          <div class="tabpage" id="bmTabPageR" style="display:none;">
+            <span class="badge ok">TRAINED · 训练后回放</span>
+            <canvas id="bmPreviewCanvas" style="width:100%;height:100%; display:none;"></canvas>
+            <div class="rlane-empty" id="bmTabEmptyR">尚未训练处理 · 点击右侧「④ BeyondMimic 训练处理」开始</div>
+            <span class="label" id="bmTabLabelR" style="display:none;">BeyondMimic 训练后动作策略回放 · 跟踪更贴近真实物理表现</span>
+          </div>
+        </div>
+      </div>
+      <div class="transportsplit" style="display:flex; gap:10px; margin-top:12px;">
+        <div class="transportrow" id="humanTransportRow" style="display:none; align-items:center; gap:12px; flex:1; min-width:0;">
+          <button class="btn small" id="humanPlay">播放</button>
+          <input type="range" min="0" max="100" value="0" style="flex:1;">
+          <span style="font-size:12px; color:var(--text-faint); white-space:nowrap;">0:00 / 0:14</span>
+        </div>
+        <div class="transportrow" id="robotTransportRow" style="display:flex; align-items:center; gap:12px; flex:1; min-width:0;">
+          <button class="btn small" id="rplay" disabled>播放</button>
+          <input type="range" min="0" max="100" value="0" style="flex:1;">
+          <span style="font-size:12px; color:var(--text-faint); white-space:nowrap;">0:00 / 0:14</span>
+        </div>
+      </div>
+
+      <div class="panel-title" style="margin-top:20px;">序列时间轴对照<span id="rSeqSummary" style="color:var(--text-faint); font-weight:400;"></span></div>
+      <div class="timeline-wrap" id="seqTimelineWrap" style="margin-top:10px;">
+        <div id="seqTimelineInner">
+          <div class="track-row">
+            <div class="track-label"></div>
+            <div class="track-lane ruler-lane" id="timeRulerR"></div>
+          </div>
+          <div class="grid-overlay-r" id="gridOverlayR"></div>
+          <div class="playhead-overlay-r" id="playheadOverlayR">
+            <div class="playhead-handle-r" id="playheadHandleR">
+              <div class="playhead-tc-r" id="playheadTcR">0:00</div>
+            </div>
+          </div>
+          <div class="track-row">
+            <div class="track-label">音乐参考<br><span id="musicMeta" style="font-size:10px; color:var(--text-faint); font-weight:400;">—</span><br><button type="button" id="toggleMusicRowBtn" style="margin-top:4px; font-size:9.5px; padding:1px 6px; border-radius:6px; border:1px solid var(--border); background:transparent; color:var(--text-faint); cursor:pointer;">收起 ▲</button></div>
+            <div class="track-lane" style="height:74px; overflow:hidden; transition:height .15s;" id="rLaneMusic">
+              <div class="music-sections" id="musicSections"></div>
+              <div class="music-wave" id="musicWave"></div>
+              <div class="trim-mask" id="maskLeft"></div>
+              <div class="trim-mask right" id="maskRight"></div>
+              <div class="trim-window" id="trimWindow"></div>
+              <span class="trim-time start" id="trimTimeStart">0:00</span>
+              <span class="trim-time end" id="trimTimeEnd">0:00</span>
+              <div class="trim-handle" id="handleStart"></div>
+              <div class="trim-handle" id="handleEnd"></div>
+            </div>
+          </div>
+          <div class="track-row">
+            <div class="track-label">人体动作<br><span style="font-size:10px; color:var(--text-faint); font-weight:400;">🔒 原始序列·只读</span></div>
+            <div class="track-lane" style="height:44px;" id="rLaneHuman"></div>
+          </div>
+          <div class="track-row">
+            <div class="track-label">机器人动作<br><span style="font-size:10px; color:var(--text-faint); font-weight:400;">🔒 生成结果·只读</span></div>
+            <div class="track-lane" style="height:56px;" id="rLane">
+              <div class="rlane-empty" id="rLaneEmpty">尚未生成</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="panel-note" id="musicDurWarn" style="display:none; margin-top:6px; color:var(--warn);"></p>
+      <p class="panel-note" style="margin-top:6px;">机器人动作播放时是连续流畅的整体动作，动作之间自动插值过渡、无停顿；轨道上的分段仅标注对应的原始人体动作，不代表逐个单独执行。</p>
+      <p class="panel-note" id="lockNote" style="margin-top:4px;">人体动作、机器人动作两条轨道在本页均为只读展示，不可直接编辑；如需调整，请回到人体动作序列工作台修改后重新生成。音乐参考可在左侧「音乐轨道·全曲选择器」中重新选曲/选择参考片段。</p>
+    </div>
+
+    <!-- 右：PIPELINE 各阶段处理 -->
+    <div class="panel">
+      <div class="panel pipeline" style="box-shadow:none; background:var(--panel-2);">
+        <div class="panel-head">
+          <div class="panel-title">② 生成机器人动作序列 · PIPELINE</div>
+          <span id="pipePct" style="font-size:13px; font-weight:800; color:var(--accent);">0%</span>
+        </div>
+        <button type="button" class="btn primary" style="width:100%; margin-top:10px;" id="genSeqBtn">生成机器人动作序列 →</button>
+        <div class="progress" style="margin-top:12px;"><span id="pipeBar" style="width:0%"></span></div>
+        <div class="pipesteps" id="pipeSteps"></div>
+      </div>
+
+      <div class="panel pipeline" id="simPanel" style="box-shadow:none; background:var(--panel-2); margin-top:16px; opacity:.5;">
+        <div class="panel-head">
+          <div class="panel-title">③ 提交机器人仿真</div>
+          <span class="badge" id="simStatusBadge">待提交</span>
+        </div>
+        <button type="button" class="btn primary" style="width:100%; margin-top:10px;" id="submitSimBtnPanel" disabled>提交机器人仿真 →</button>
+        <div id="simResultWrap" style="display:none; margin-top:12px;">
+          <div class="statgrid">
+            <div class="stat"><div class="k">仿真结果</div><div class="v" id="simResultVal" style="font-size:14px;">—</div></div>
+            <div class="stat"><div class="k">平均跟踪偏差</div><div class="v" id="simDeviationVal" style="font-size:14px;">—</div></div>
+          </div>
+          <p class="panel-note" style="margin-top:8px;">仿真回放已在中间 Motion Preview 的「仿真预览」标签中打开。</p>
+          <a class="btn small ghost" href="05-simulation-console.html" style="width:100%; margin-top:10px; text-align:center; display:block;">查看完整仿真控制台 →</a>
+        </div>
+      </div>
+
+      <div class="panel pipeline" id="bmPanel" style="box-shadow:none; background:var(--panel-2); margin-top:16px; opacity:.5;">
+        <div class="panel-head">
+          <div class="panel-title">④ BeyondMimic 训练处理</div>
+          <span class="badge" id="bmStatusBadge">待开始</span>
+        </div>
+        <button type="button" class="btn primary" style="width:100%; margin-top:10px;" id="startBmBtn" disabled>开始训练处理 →</button>
+        <div class="progress" style="margin-top:12px;"><span id="bmBar" style="width:0%"></span></div>
+        <div class="pipesteps" id="bmSteps"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="hint-bar"><span><b>提示：</b>「生成机器人动作序列」会执行 PIPELINE 序列优化处理（接收/衔接过渡/打包轨迹/推送仿真队列），完成后点击「提交机器人仿真」跳转至仿真控制台。</span></div>
+
+  <script src="../js/common.js"></script>
+  <script>
+    const robotModels = {
+      G1: { label:'宇树 G1', color:'#f5a623', note:'全尺寸通用型 · 身高约127cm · 适配舞蹈/巡检/播报类动作' },
+      H2: { label:'H2 全尺寸型', color:'#5b9bff', note:'更高大更强力 · 身高约180cm · 适合大幅度舞台动作与负重表演' },
+      R1: { label:'R1 轻量型', color:'#3ddc84', note:'轻量互动型 · 身高约95cm · 适合近距离观众互动场景' },
+    };
+    let curModel = 'G1';
+    // 来源人动作序列的原子动作（与人体动作序列工作台的原子动作库保持一致），映射目标随所选机型变化
+    const actionDefs = [
+      { h:'转圈', dur:18 },
+      { h:'转圈', dur:18 },
+      { h:'双手打开', dur:16 },
+      { h:'双手摆动', dur:16 },
+      { h:'左手摆动', dur:14, unresolved:true },
+      { h:'右手摆动', dur:14 },
+    ];
+    let generated = false;
+    let skelStop = null;
+    let humanStop = null;
+
+    // ---- 来源人动作序列参考条：与「原子动作对照映射」共用同一份 actionDefs，顺序即来源序列的原始顺序 ----
+    const refPalette = ['#2dd6c4','#f5a623','#9a7bff','#ff6b9d','#3ddc84','#5b9bff'];
+    const refColorMap = {};
+    function colorFor(name) {
+      if (!(name in refColorMap)) refColorMap[name] = refPalette[Object.keys(refColorMap).length % refPalette.length];
+      return refColorMap[name];
+    }
+    function renderHumanRefLane() {
+      const total = actionDefs.reduce((s,a)=>s+a.dur, 0);
+      let acc = 0;
+      const blocksHtml = actionDefs.map((a,i) => {
+        const left = acc/total*100, width = a.dur/total*100 - 0.6;
+        acc += a.dur;
+        const c = colorFor(a.h);
+        return `<div class="track-block" data-i="${i}" style="left:${left}%;width:${width}%;border-color:${c};color:${c};background:${c}26;">${a.h}</div>`;
+      }).join('');
+      // 来源人动作序列只在右侧「序列时间轴对照」的人体动作轨展示一次，避免与左侧重复
+      const lane = document.getElementById('rLaneHuman');
+      lane.innerHTML = blocksHtml;
+      lane.querySelectorAll('.track-block').forEach(el => {
+        el.addEventListener('click', () => previewPair(+el.getAttribute('data-i')));
+      });
+    }
+    renderHumanRefLane();
+
+    // 显化时间轴：与人体/机器人动作轨共用同一条标尺 + 贯穿三轨的可拖动播放头（与人体动作序列工作台一致），
+    // 刻度按来源人动作序列的固定总时长换算——这段时长是定死的，音乐参考片段选多长都不会拉伸它。
+    function actionTotalDur() { return actionDefs.reduce((s,a)=>s+a.dur, 0); }
+    function niceStep(duration) {
+      const target = 7;
+      const raw = duration / target;
+      const steps = [1,2,5,10,15,20,30,60,90,120,180,300,600];
+      for (const s of steps) if (s >= raw) return s;
+      return steps[steps.length-1];
+    }
+    function renderTimeRulerR() {
+      const total = actionTotalDur();
+      const step = niceStep(total);
+      let html = '';
+      for (let t = 0; t <= total + 0.001; t += step) {
+        const pct = t / total * 100;
+        let posStyle;
+        if (pct < 2) posStyle = 'left:0; transform:none;';
+        else if (pct > 98) posStyle = `left:${pct}%; transform:translateX(-100%);`;
+        else posStyle = `left:${pct}%; transform:translateX(-50%);`;
+        html += `<span style="position:absolute; bottom:14px; left:${pct}%; transform:translateX(-50%); width:1px; height:6px; background:rgba(255,255,255,.35);"></span>`;
+        html += `<span style="position:absolute; bottom:0; ${posStyle} font-size:10.5px; font-weight:700; color:var(--text-dim); white-space:nowrap;">${fmt(t)}</span>`;
+      }
+      document.getElementById('timeRulerR').innerHTML = html;
+    }
+
+    function renderGridOverlayR() {
+      const overlay = document.getElementById('gridOverlayR');
+      const wrap = document.getElementById('seqTimelineInner');
+      const wrapRect = wrap.getBoundingClientRect();
+      const topRect = document.getElementById('rLaneMusic').getBoundingClientRect();
+      const bottomRect = document.getElementById('rLane').getBoundingClientRect();
+      const top = topRect.top - wrapRect.top;
+      const height = Math.max(0, bottomRect.bottom - topRect.top);
+      overlay.style.top = top + 'px';
+      overlay.style.height = height + 'px';
+      const phOverlay = document.getElementById('playheadOverlayR');
+      phOverlay.style.top = top + 'px';
+      phOverlay.style.height = height + 'px';
+      const total = actionTotalDur();
+      const step = niceStep(total);
+      let html = '', i = 0;
+      for (let t = 0; t <= total + 0.001; t += step) {
+        const pct = t / total * 100;
+        html += `<div class="gline ${i===0?'first':''}" style="left:${pct}%"></div>`;
+        i++;
+      }
+      overlay.innerHTML = html;
+      positionPlayheadOverlayR();
+    }
+    let phPosR = 0;
+    function positionPlayheadOverlayR() {
+      const wrap = document.getElementById('seqTimelineInner');
+      const overlay = document.getElementById('playheadOverlayR');
+      const wrapRect = wrap.getBoundingClientRect();
+      const laneWidth = wrapRect.width - 96;
+      overlay.style.left = (96 + phPosR / 100 * laneWidth) + 'px';
+      document.getElementById('playheadTcR').textContent = fmt(phPosR / 100 * actionTotalDur());
+    }
+    function seekToClientXR(clientX) {
+      const wrap = document.getElementById('seqTimelineInner');
+      const wrapRect = wrap.getBoundingClientRect();
+      const laneWidth = wrapRect.width - 96;
+      phPosR = Math.max(0, Math.min(100, (clientX - wrapRect.left - 96) / laneWidth * 100));
+      positionPlayheadOverlayR();
+    }
+    function bindScrubDragR(el) {
+      let dragging = false;
+      el.addEventListener('pointerdown', e => { dragging = true; el.setPointerCapture(e.pointerId); seekToClientXR(e.clientX); e.stopPropagation(); });
+      el.addEventListener('pointermove', e => { if (dragging) seekToClientXR(e.clientX); });
+      el.addEventListener('pointerup', e => { dragging = false; try{el.releasePointerCapture(e.pointerId);}catch(_){} });
+    }
+    bindScrubDragR(document.getElementById('timeRulerR'));
+    bindScrubDragR(document.getElementById('playheadHandleR'));
+
+    document.getElementById('toggleMusicRowBtn').addEventListener('click', () => {
+      const lane = document.getElementById('rLaneMusic');
+      const btn = document.getElementById('toggleMusicRowBtn');
+      const collapsed = lane.style.height === '0px';
+      lane.style.height = collapsed ? '74px' : '0px';
+      btn.textContent = collapsed ? '收起 ▲' : '展开 ▼';
+      renderGridOverlayR();
+    });
+
+    // ---- 音乐参考的选择交互：与人体动作序列工作台完全一致的一套逻辑（全曲选择器 + 段落模板锁定/Shift 扩展 + 解锁自由选择） ----
+    const musicOptions = [
+      { name:'《启航》主题曲 · 126BPM', bpm:126, duration:222,
+        sections:[
+          {name:'前奏', start:0, end:18}, {name:'主歌1', start:18, end:42}, {name:'副歌1', start:42, end:66},
+          {name:'间奏', start:66, end:80}, {name:'主歌2', start:80, end:104}, {name:'副歌2', start:104, end:128},
+          {name:'尾奏', start:128, end:222},
+        ]},
+      { name:'开场鼓点 Beat · 98BPM', bpm:98, duration:118,
+        sections:[ {name:'前奏', start:0, end:20}, {name:'主段', start:20, end:96}, {name:'尾奏', start:96, end:118} ]},
+      { name:'节庆欢乐版 · 132BPM', bpm:132, duration:170,
+        sections:[
+          {name:'前奏', start:0, end:14}, {name:'主歌', start:14, end:46}, {name:'副歌1', start:46, end:70},
+          {name:'桥段', start:70, end:90}, {name:'副歌2', start:90, end:120}, {name:'尾奏', start:120, end:170},
+        ]},
+    ];
+    const musicSel = document.getElementById('musicSel');
+    const NO_MUSIC_VALUE = '__nomusic__';
+    musicSel.innerHTML = musicOptions.map((m,i)=>`<option value="${i}">${m.name}</option>`).join('')
+      + `<option value="${NO_MUSIC_VALUE}">不使用音乐，仅设置节拍参考（BPM）</option>`;
+
+    let musicIdx = 0;
+    let trim = { start: musicOptions[0].sections[0].start, end: musicOptions[0].sections[0].end, locked: true };
+    let selRange = { i0: 0, i1: 0 };
+    let lastClickedIdx = 0;
+    function generateWaveSeed(n) {
+      const phaseA = Math.random() * Math.PI * 2, phaseB = Math.random() * Math.PI * 2;
+      const arr = [];
+      for (let i = 0; i < n; i++) {
+        const t = i / n;
+        const macro = 0.5 + 0.5 * Math.sin(t * Math.PI * 3 + phaseA);
+        const mid = 0.5 + 0.5 * Math.sin(t * Math.PI * 15 + phaseB);
+        const transient = Math.pow(Math.random(), 1.6);
+        const amp = (0.22 + 0.5 * macro + 0.28 * mid) * (0.35 + 0.65 * transient);
+        arr.push(5 + amp * 40);
+      }
+      return arr;
+    }
+    let waveSeed = generateWaveSeed(70);
+    let noMusicMode = false;
+    let manualBpm = 120;
+    function fmt(sec) { sec = Math.max(0, Math.round(sec)); return Math.floor(sec/60) + ':' + String(sec%60).padStart(2,'0'); }
+    function parseTime(str) { const parts = String(str).split(':'); const m = +parts[0]||0, s = +parts[1]||0; return m*60+s; }
+
+    function renderChips() {
+      const secs = musicOptions[musicIdx].sections;
+      document.getElementById('sectionChips').innerHTML = secs.map((s,i) => {
+        const inRange = selRange && i >= selRange.i0 && i <= selRange.i1;
+        return `<button type="button" class="sectionchip ${inRange?'in-range':''}" data-i="${i}">${s.name}</button>`;
+      }).join('');
+      document.querySelectorAll('#sectionChips .sectionchip').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          const i = +btn.getAttribute('data-i');
+          const secs2 = musicOptions[musicIdx].sections;
+          if (e.shiftKey) {
+            const i0 = Math.min(lastClickedIdx, i), i1 = Math.max(lastClickedIdx, i);
+            selRange = { i0, i1 };
+            trim.start = secs2[i0].start; trim.end = secs2[i1].end; trim.locked = true;
+            const label = i0 === i1 ? secs2[i0].name : `${secs2[i0].name} → ${secs2[i1].name}（连续 ${i1-i0+1} 段）`;
+            document.getElementById('selHint').textContent = '已锁定：' + label;
+          } else {
+            selRange = { i0: i, i1: i };
+            trim.start = secs2[i].start; trim.end = secs2[i].end; trim.locked = true;
+            lastClickedIdx = i;
+            document.getElementById('selHint').textContent = '已锁定：' + secs2[i].name + '（Shift+点击可扩展区间）';
+          }
+          syncMusicAll(); renderChips();
+        });
+      });
+    }
+    document.getElementById('unlockBtn').addEventListener('click', () => {
+      trim.locked = false; selRange = null;
+      document.getElementById('selHint').textContent = '点击段落选中；Shift+点击扩展区间';
+      syncMusicAll(); renderChips();
+    });
+    // 无音乐可参考的真实全曲时长，全曲波形+段落+拖拽框此时没有意义，直接隐藏
+    function toggleNoMusicVisualsR(on) {
+      ['maskLeft','maskRight','trimWindow','trimTimeStart','trimTimeEnd','handleStart','handleEnd'].forEach(id => {
+        document.getElementById(id).style.display = on ? 'none' : '';
+      });
+    }
+    function setNoMusicMode(on) {
+      noMusicMode = on;
+      document.getElementById('manualBpmField').style.display = on ? '' : 'none';
+      document.getElementById('segmentTemplateBlock').style.display = on ? 'none' : '';
+      document.getElementById('noMusicHint').style.display = on ? '' : 'none';
+      toggleNoMusicVisualsR(on);
+      if (on) {
+        trim.locked = false;
+        if (trim.end - trim.start < 4) trim.end = trim.start + 20;
+      }
+    }
+    document.getElementById('manualBpmInput').addEventListener('change', e => {
+      manualBpm = Math.max(40, Math.min(240, +e.target.value || 120));
+      e.target.value = manualBpm;
+      syncMusicAll();
+    });
+    function renderMusicMeta() {
+      if (noMusicMode) { document.getElementById('musicMeta').textContent = `无音乐 · 手动 BPM ${manualBpm}`; return; }
+      const m = musicOptions[musicIdx];
+      document.getElementById('musicMeta').textContent = `BPM ${m.bpm} · 全长 ${fmt(m.duration)} · beat_grid 已生成`;
+    }
+    function renderMusicSections() {
+      if (noMusicMode) { document.getElementById('musicSections').innerHTML = ''; return; }
+      const m = musicOptions[musicIdx];
+      document.getElementById('musicSections').innerHTML = m.sections.map(s =>
+        `<div style="width:${(s.end-s.start)/m.duration*100}%;">${s.name}</div>`).join('');
+    }
+    function renderWave() {
+      if (noMusicMode) {
+        document.getElementById('musicWave').innerHTML = Array.from({length:40}).map(() => `<div class="wb" style="height:6px; opacity:.25;"></div>`).join('');
+        return;
+      }
+      document.getElementById('musicWave').innerHTML = waveSeed.map(h => `<div class="wb" style="height:${h}px"></div>`).join('');
+    }
+    function renderTrim() {
+      if (noMusicMode) return;
+      const m = musicOptions[musicIdx];
+      const sp = trim.start / m.duration * 100, ep = trim.end / m.duration * 100;
+      document.getElementById('maskLeft').style.width = sp + '%';
+      document.getElementById('maskRight').style.width = (100 - ep) + '%';
+      document.getElementById('trimWindow').style.left = sp + '%';
+      document.getElementById('trimWindow').style.right = (100 - ep) + '%';
+      document.getElementById('handleStart').style.left = sp + '%';
+      document.getElementById('handleEnd').style.left = ep + '%';
+      document.getElementById('handleStart').classList.toggle('locked', trim.locked);
+      document.getElementById('handleEnd').classList.toggle('locked', trim.locked);
+      document.getElementById('trimTimeStart').style.left = sp + '%';
+      document.getElementById('trimTimeEnd').style.left = ep + '%';
+      document.getElementById('trimTimeStart').textContent = fmt(trim.start);
+      document.getElementById('trimTimeEnd').textContent = fmt(trim.end);
+    }
+    // 音乐参考片段时长与动作序列固定总时长的差异始终提示——序列时长是定死的，
+    // 换一个更短/更长的段落模板，只影响这条提示，不会把全曲波形拉伸变形。
+    function renderMusicDurWarn() {
+      const actionTotal = actionTotalDur();
+      const segDur = trim.end - trim.start;
+      const warnEl = document.getElementById('musicDurWarn');
+      if (!noMusicMode && Math.abs(segDur - actionTotal) > 1) {
+        warnEl.style.display = '';
+        warnEl.textContent = segDur < actionTotal
+          ? `⚠ 音乐参考片段时长 ${fmt(segDur)} 短于动作序列固定时长 ${fmt(actionTotal)}，后段没有音乐参考`
+          : `⚠ 音乐参考片段时长 ${fmt(segDur)} 长于动作序列固定时长 ${fmt(actionTotal)}，超出部分不参与本次生成`;
+      } else {
+        warnEl.style.display = 'none';
+      }
+    }
+    function syncMusicAll() {
+      document.getElementById('startInput').value = fmt(trim.start);
+      document.getElementById('endInput').value = fmt(trim.end);
+      document.getElementById('startInput').disabled = trim.locked;
+      document.getElementById('endInput').disabled = trim.locked;
+      const note = document.getElementById('musicLockNote');
+      note.className = 'locknote' + (trim.locked ? ' on' : '');
+      note.textContent = trim.locked ? '● 已锁定为所选连续段落模板边界，点「解锁·自由选择」可自由拖拽' : '○ 自由选择模式，可拖拽音乐轨道两端手柄、直接输入时间，或点选段落模板';
+      renderTrim();
+      renderMusicDurWarn();
+    }
+    function rebuildMusicView() {
+      renderMusicMeta(); renderMusicSections(); renderWave(); renderTrim();
+    }
+    function expandMusicEditWrap() {
+      document.getElementById('musicEditWrap').style.display = '';
+      document.getElementById('toggleMusicEditBtn').textContent = '收起 ▴';
+    }
+    document.getElementById('toggleMusicEditBtn').addEventListener('click', () => {
+      const wrap = document.getElementById('musicEditWrap');
+      const collapsed = wrap.style.display === 'none';
+      wrap.style.display = collapsed ? '' : 'none';
+      document.getElementById('toggleMusicEditBtn').textContent = collapsed ? '收起 ▴' : '修改音乐片段 ▾';
+    });
+    musicSel.addEventListener('change', () => {
+      expandMusicEditWrap();
+      if (musicSel.value === NO_MUSIC_VALUE) {
+        setNoMusicMode(true);
+        syncMusicAll();
+        return;
+      }
+      setNoMusicMode(false);
+      musicIdx = +musicSel.value;
+      waveSeed = generateWaveSeed(70);
+      const firstSec = musicOptions[musicIdx].sections[0];
+      trim = { start: firstSec.start, end: firstSec.end, locked: true };
+      lastClickedIdx = 0; selRange = { i0: 0, i1: 0 };
+      document.getElementById('selHint').textContent = '已默认锁定第一个段落：' + firstSec.name + '（可重新点选或解锁自由选择）';
+      renderChips();
+      rebuildMusicView();
+      syncMusicAll();
+    });
+    document.getElementById('startInput').addEventListener('change', e => {
+      const v = parseTime(e.target.value);
+      trim.start = Math.max(0, Math.min(v, trim.end - 2));
+      syncMusicAll();
+    });
+    document.getElementById('endInput').addEventListener('change', e => {
+      const v = parseTime(e.target.value);
+      trim.end = Math.min(musicOptions[musicIdx].duration, Math.max(v, trim.start + 2));
+      syncMusicAll();
+    });
+    function bindHandle(el, isStart) {
+      let dragging = false;
+      el.addEventListener('pointerdown', e => {
+        if (trim.locked) { // 直接拖拽手柄即自动解锁，不必先点「解锁·自由选择」
+          trim.locked = false; selRange = null;
+          document.getElementById('selHint').textContent = '点击段落选中；Shift+点击扩展区间';
+          syncMusicAll(); renderChips();
+        }
+        dragging = true; el.setPointerCapture(e.pointerId);
+      });
+      el.addEventListener('pointermove', e => {
+        if (!dragging) return;
+        const laneEl = document.getElementById('rLaneMusic');
+        const r = laneEl.getBoundingClientRect();
+        const pct = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+        const t = pct * musicOptions[musicIdx].duration;
+        if (isStart) trim.start = Math.max(0, Math.min(t, trim.end - 2));
+        else trim.end = Math.min(musicOptions[musicIdx].duration, Math.max(t, trim.start + 2));
+        syncMusicAll();
+      });
+      el.addEventListener('pointerup', e => { dragging = false; try{el.releasePointerCapture(e.pointerId);}catch(_){} });
+    }
+    bindHandle(document.getElementById('handleStart'), true);
+    bindHandle(document.getElementById('handleEnd'), false);
+
+    // 选中区域本身也可整体左右拖动（保持时长不变，只平移起止点），不只是两端手柄各自缩放
+    function bindWindowDrag(el) {
+      let dragging = false, startX = 0, startTrimStart = 0, startTrimEnd = 0;
+      el.addEventListener('pointerdown', e => {
+        if (trim.locked) {
+          trim.locked = false; selRange = null;
+          document.getElementById('selHint').textContent = '点击段落选中；Shift+点击扩展区间';
+          renderChips();
+        }
+        dragging = true; el.setPointerCapture(e.pointerId);
+        startX = e.clientX; startTrimStart = trim.start; startTrimEnd = trim.end;
+        e.stopPropagation();
+      });
+      el.addEventListener('pointermove', e => {
+        if (!dragging) return;
+        const laneEl = document.getElementById('rLaneMusic');
+        const r = laneEl.getBoundingClientRect();
+        const maxDur = musicOptions[musicIdx].duration;
+        const dt = (e.clientX - startX) / r.width * maxDur;
+        const dur = startTrimEnd - startTrimStart;
+        let ns = startTrimStart + dt, ne = startTrimEnd + dt;
+        if (ns < 0) { ns = 0; ne = dur; }
+        if (ne > maxDur) { ne = maxDur; ns = maxDur - dur; }
+        trim.start = ns; trim.end = ne;
+        syncMusicAll();
+      });
+      el.addEventListener('pointerup', e => { dragging = false; try{el.releasePointerCapture(e.pointerId);}catch(_){} });
+    }
+    bindWindowDrag(document.getElementById('trimWindow'));
+
+    renderChips();
+    rebuildMusicView();
+    syncMusicAll();
+    renderTimeRulerR();
+    renderGridOverlayR();
+    window.addEventListener('resize', renderGridOverlayR);
+
+    function previewPair(i) {
+      const a = actionDefs[i];
+      const robotName = generated ? mappingFor(curModel)[i].robot : '（尚未生成，机型：' + curModel + '）';
+      document.getElementById('humanRefBox').style.display = 'flex';
+      document.getElementById('humanTransportRow').style.display = 'flex';
+      document.getElementById('humanRefLabel').textContent = '人体原子动作参考：' + a.h;
+      if (humanStop) humanStop();
+      humanStop = startSkeletonPreview(document.getElementById('humanRefCanvas'), {color:'#2dd6c4'});
+      toast('对照预览：' + a.h + ' → ' + robotName);
+    }
+    document.getElementById('closeHumanRefBtn').addEventListener('click', () => {
+      document.getElementById('humanRefBox').style.display = 'none';
+      document.getElementById('humanTransportRow').style.display = 'none';
+      if (humanStop) { humanStop(); humanStop = null; }
+    });
+    let humanPlaying = false;
+    document.getElementById('humanPlay').addEventListener('click', function(){
+      humanPlaying = !humanPlaying; this.textContent = humanPlaying ? '暂停' : '播放';
+    });
+
+    // sequence_name 一开始就直接填好，机型前缀随所选机型自动区分（G1_/H2_/R1_），除非用户已改写成非该模式的自定义名称
+    const seqBaseName = '开场群舞转圈摆手';
+    function defaultSeqName(model) { return `${model}_${seqBaseName}`; }
+    function syncSeqNameToModel() {
+      const seqNameEl = document.getElementById('seqNameR');
+      if (!seqNameEl.value || /^(G1|H2|R1)_/.test(seqNameEl.value)) seqNameEl.value = defaultSeqName(curModel);
+    }
+    syncSeqNameToModel();
+
+    function renderModelPicker() {
+      document.getElementById('modelPicker').innerHTML = Object.keys(robotModels).map(k => {
+        const rm = robotModels[k];
+        return `<button type="button" class="mbtn ${k===curModel?'active':''}" data-k="${k}" style="${k===curModel?`color:${rm.color};border-color:${rm.color};background:${rm.color}22;`:''}">${k}</button>`;
+      }).join('');
+      document.querySelectorAll('.mbtn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          curModel = btn.getAttribute('data-k');
+          renderModelPicker();
+          syncSeqNameToModel();
+          if (generated) { toast('机型已切换为 ' + curModel + '，请重新点击「生成机器人动作序列」'); resetGenerated(); }
+        });
+      });
+      document.getElementById('modelNote').textContent = robotModels[curModel].note;
+    }
+    function mappingFor(model) {
+      return actionDefs.map(a => ({ human:a.h, robot: `${model}_${a.h}` + (a.unresolved?'（待补录）':''), dur:a.dur }));
+    }
+    renderModelPicker();
+
+    // ①选择机型 ②生成机器人动作序列（内部含接收/衔接过渡/打包/推送队列4个子步骤）③提交仿真 ④BeyondMimic训练处理
+    function updateStageStrip(state) {
+      const chips = ['stripStage1','stripStage2','stripStage3','stripStage4'].map(id => document.getElementById(id));
+      chips.forEach(c => c.className = 'stagechip');
+      if (state === 'model') { chips[0].classList.add('current'); }
+      else if (state === 'generated') { chips[0].classList.add('done'); chips[1].classList.add('done'); chips[2].classList.add('current'); }
+      else if (state === 'submitted') { chips[0].classList.add('done'); chips[1].classList.add('done'); chips[2].classList.add('done'); chips[3].classList.add('current'); }
+      else if (state === 'trained') { chips.forEach(c => c.classList.add('done')); }
+    }
+    // Motion Preview 里机器人预览和仿真预览也用同一套标签页方式：仿真前只有「机器人预览」，仿真完成后加上「仿真预览」标签
+    function switchRobotPreviewTab(tab) {
+      document.getElementById('robotTabPage').style.display = tab === 'robot' ? 'flex' : 'none';
+      document.getElementById('simTabPageR').style.display = tab === 'sim' ? 'flex' : 'none';
+      document.getElementById('bmTabPageR').style.display = tab === 'trained' ? 'flex' : 'none';
+      document.querySelectorAll('#robotPreviewTabs .previewtab').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-tab') === tab);
+      });
+    }
+    document.querySelectorAll('#robotPreviewTabs .previewtab').forEach(btn => {
+      btn.addEventListener('click', () => switchRobotPreviewTab(btn.getAttribute('data-tab')));
+    });
+
+    function resetGenerated() {
+      generated = false;
+      updateStageStrip('model');
+      document.getElementById('seqStatusBadge').textContent = '待生成';
+      document.getElementById('seqStatusBadge').className = 'badge';
+      document.getElementById('previewSub').textContent = '机器人重定向骨架预览（待生成）';
+      document.getElementById('previewTag').textContent = '未生成';
+      document.getElementById('robotSkel').style.display = 'none';
+      document.getElementById('previewEmpty').style.display = 'flex';
+      document.getElementById('rplay').disabled = true;
+      document.getElementById('rLane').innerHTML = '<div class="rlane-empty" id="rLaneEmpty">尚未生成</div>';
+      document.getElementById('rSeqSummary').textContent = '';
+      document.getElementById('submitSimBtn').disabled = true;
+      document.getElementById('backToEditorLink').style.display = 'none';
+      document.getElementById('stage1Badge').classList.remove('done');
+      document.getElementById('genSeqBtn').disabled = false;
+      document.getElementById('pipePct').textContent = '0%';
+      document.getElementById('pipeBar').style.width = '0%';
+      document.querySelectorAll('.pipestep').forEach(el => el.classList.remove('done','active'));
+      document.getElementById('submitSimBtnPanel').disabled = true;
+      document.getElementById('simPanel').style.opacity = '.5';
+      document.getElementById('simStatusBadge').textContent = '待提交';
+      document.getElementById('simStatusBadge').className = 'badge';
+      document.getElementById('simResultWrap').style.display = 'none';
+      document.getElementById('simPreviewCanvas').style.display = 'none';
+      document.getElementById('simTabEmptyR').style.display = 'flex';
+      switchRobotPreviewTab('robot');
+      document.getElementById('bmPanel').style.opacity = '.5';
+      document.getElementById('bmStatusBadge').textContent = '待开始';
+      document.getElementById('bmStatusBadge').className = 'badge';
+      document.getElementById('bmBar').style.width = '0%';
+      document.getElementById('startBmBtn').disabled = true;
+      document.getElementById('bmPreviewCanvas').style.display = 'none';
+      document.getElementById('bmTabLabelR').style.display = 'none';
+      document.getElementById('bmTabEmptyR').style.display = 'flex';
+      if (skelStop) { skelStop(); skelStop = null; }
+      if (simPreviewStop) { simPreviewStop(); simPreviewStop = null; }
+      if (bmPreviewStop) { bmPreviewStop(); bmPreviewStop = null; }
+    }
+
+    const steps = ['接收编排提交的机器人动作序列','动作间衔接过渡处理','打包关节轨迹数据','推送至物理引擎仿真队列'];
+    document.getElementById('pipeSteps').innerHTML = steps.map((s,i)=>`
+      <div class="pipestep" data-i="${i}"><span class="idxc">${i+1}</span><span>${s}</span></div>`).join('');
+
+    // 「生成机器人动作序列」即触发 PIPELINE 这 4 步：接收映射后的序列→衔接过渡→打包轨迹→推送仿真队列，走完才算生成完成
+    document.getElementById('genSeqBtn').addEventListener('click', () => {
+      document.getElementById('genSeqBtn').disabled = true;
+      document.getElementById('seqStatusBadge').textContent = '生成中';
+      document.getElementById('seqStatusBadge').className = 'badge warn';
+      let p = 0; const stepEls = document.querySelectorAll('.pipestep');
+      const timer = setInterval(() => {
+        p += 6;
+        document.getElementById('pipePct').textContent = Math.min(p,100)+'%';
+        document.getElementById('pipeBar').style.width = Math.min(p,100)+'%';
+        const activeIdx = Math.min(Math.floor(p/25), steps.length-1);
+        stepEls.forEach((el,i) => {
+          el.classList.toggle('done', i<activeIdx);
+          el.classList.toggle('active', i===activeIdx && p<100);
+        });
+        if (p >= 100) {
+          clearInterval(timer);
+          stepEls.forEach(el => el.classList.add('done'));
+          finalizeGenerated();
+        }
+      }, 180);
+    });
+
+    function finalizeGenerated() {
+      const rm = robotModels[curModel];
+      const rows = mappingFor(curModel);
+      generated = true;
+      document.getElementById('seqStatusBadge').textContent = '待仿真';
+      document.getElementById('seqStatusBadge').className = 'badge ok';
+      document.getElementById('previewSub').textContent = `机器人重定向骨架预览（${rm.label}）`;
+      document.getElementById('previewTag').textContent = curModel + ' · FK';
+      document.getElementById('previewEmpty').style.display = 'none';
+      document.getElementById('robotSkel').style.display = '';
+      document.getElementById('rplay').disabled = false;
+      if (skelStop) skelStop();
+      skelStop = startSkeletonPreview(document.getElementById('robotSkel'), {color: rm.color});
+
+      const total = rows.reduce((s,r)=>s+r.dur, 0);
+      const segsHtml = rows.map((r,i) => {
+        const pct = (r.dur / total * 100).toFixed(2);
+        const c = colorFor(r.human);
+        const shade = i % 2 ? 'cc' : 'ee'; // 与人体动作同色系，仅透明度略有不同，用于区分相邻分段
+        return `<div class="rseg" style="flex:0 0 ${pct}%; background:${c}${shade}; border-bottom:3px solid ${rm.color};" title="对应人体动作：${r.human}">${r.robot}</div>`;
+      }).join('');
+      document.getElementById('rLane').innerHTML = `<div class="rflow">${segsHtml}</div>`;
+
+      syncSeqNameToModel();
+      document.getElementById('rSeqSummary').textContent = ` · ${document.getElementById('seqNameR').value} · 共${rows.length}个动作`;
+
+      document.getElementById('submitSimBtn').disabled = false;
+      document.getElementById('submitSimBtnPanel').disabled = false;
+      document.getElementById('simPanel').style.opacity = '1';
+      document.getElementById('backToEditorLink').style.display = '';
+      document.getElementById('stage1Badge').classList.add('done');
+      updateStageStrip('generated');
+      toast('已按 ' + rm.label + ' 生成机器人动作序列');
+    }
+
+    let playing=false;
+    document.getElementById('rplay').addEventListener('click', function(){
+      playing = !playing; this.textContent = playing?'暂停':'播放';
+    });
+
+    // ③ 提交仿真：PIPELINE（接收/衔接过渡/打包/推送队列）已在②跑完，这里只是把动作序列送进仿真队列。
+    // 仿真结果单独呈现在本面板里（含可看的回放），不再提交后立刻跳走；要看完整仿真过程再点「查看完整仿真控制台」。
+    let simPreviewStop = null;
+    function doSubmitSim() {
+      if (!generated) return;
+      document.getElementById('submitSimBtn').disabled = true;
+      document.getElementById('submitSimBtnPanel').disabled = true;
+      document.getElementById('seqStatusBadge').textContent = '仿真中';
+      document.getElementById('seqStatusBadge').className = 'badge warn';
+      document.getElementById('simStatusBadge').textContent = '仿真中';
+      document.getElementById('simStatusBadge').className = 'badge warn';
+      toast('已提交机器人仿真，正在运行 →');
+      setTimeout(() => {
+        document.getElementById('seqStatusBadge').textContent = '仿真通过';
+        document.getElementById('seqStatusBadge').className = 'badge ok';
+        document.getElementById('simStatusBadge').textContent = '仿真通过';
+        document.getElementById('simStatusBadge').className = 'badge ok';
+        document.getElementById('simResultVal').textContent = '通过';
+        document.getElementById('simDeviationVal').textContent = '2.3cm';
+        document.getElementById('simResultWrap').style.display = '';
+        document.getElementById('simTabEmptyR').style.display = 'none';
+        document.getElementById('simPreviewCanvas').style.display = '';
+        switchRobotPreviewTab('sim');
+        if (simPreviewStop) simPreviewStop();
+        simPreviewStop = startSkeletonPreview(document.getElementById('simPreviewCanvas'), { color: robotModels[curModel].color, grid: true });
+        document.getElementById('bmPanel').style.opacity = '1';
+        document.getElementById('startBmBtn').disabled = false;
+        updateStageStrip('submitted');
+        toast('仿真完成：跟踪偏差 2.3cm，判定通过');
+      }, 900);
+    }
+    document.getElementById('submitSimBtn').addEventListener('click', doSubmitSim);
+    document.getElementById('submitSimBtnPanel').addEventListener('click', doSubmitSim);
+
+    // ④ BeyondMimic 训练处理：拿仿真反馈去训练/优化动作跟踪策略，是仿真之后的独立步骤
+    const bmSteps = ['加载仿真跟踪反馈数据','策略网络训练迭代','收敛性验证','导出训练后动作策略'];
+    document.getElementById('bmSteps').innerHTML = bmSteps.map((s,i)=>`
+      <div class="pipestep" data-i="${i}"><span class="idxc">${i+1}</span><span>${s}</span></div>`).join('');
+    let bmPreviewStop = null;
+    document.getElementById('startBmBtn').addEventListener('click', () => {
+      document.getElementById('startBmBtn').disabled = true;
+      document.getElementById('bmStatusBadge').textContent = '训练中';
+      document.getElementById('bmStatusBadge').className = 'badge warn';
+      let p = 0; const stepEls = document.querySelectorAll('#bmSteps .pipestep');
+      const timer = setInterval(() => {
+        p += 5;
+        document.getElementById('bmBar').style.width = Math.min(p,100)+'%';
+        const activeIdx = Math.min(Math.floor(p/25), bmSteps.length-1);
+        stepEls.forEach((el,i) => {
+          el.classList.toggle('done', i<activeIdx);
+          el.classList.toggle('active', i===activeIdx && p<100);
+        });
+        if (p >= 100) {
+          clearInterval(timer);
+          stepEls.forEach(el => el.classList.add('done'));
+          document.getElementById('bmStatusBadge').textContent = '训练完成';
+          document.getElementById('bmStatusBadge').className = 'badge ok';
+          document.getElementById('bmTabEmptyR').style.display = 'none';
+          document.getElementById('bmPreviewCanvas').style.display = '';
+          document.getElementById('bmTabLabelR').style.display = '';
+          switchRobotPreviewTab('trained');
+          if (bmPreviewStop) bmPreviewStop();
+          bmPreviewStop = startSkeletonPreview(document.getElementById('bmPreviewCanvas'), { color: robotModels[curModel].color, grid: true });
+          updateStageStrip('trained');
+          toast('BeyondMimic 训练处理完成');
+        }
+      }, 180);
+    });
+
+    updateStageStrip('model');
+  </script>
+</body>
+</html>

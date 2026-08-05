@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>节目库列表 · 机器人赛会演艺</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/common.css">
+<style>
+  .toolrow { display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; gap:10px; flex-wrap:wrap;}
+  .search { max-width:260px; background:var(--panel); border:1px solid var(--border); color:var(--text); border-radius:10px; padding:9px 12px; font-size:13px;}
+  .filterrow { display:flex; gap:8px; }
+</style>
+</head>
+<body class="theme-light">
+
+  <div class="topbar">
+    <div class="brandblock">
+      <span class="eyebrow">后台管理平台 / 动作设计与编排人员 · 管理员</span>
+      <h1 class="pagetitle">节目库列表<small>PROGRAM · 现场执行前的最终发布入口，管理草稿与已完成节目</small></h1>
+    </div>
+    <div class="topnav">
+      <a class="navlink" href="../index.html">← 返回总览</a>
+      <a class="navlink" href="07-program-builder.html">节目库生成与管理</a>
+      <a class="navlink" href="09-app-onsite.html">用户APP现场执行 →</a>
+    </div>
+  </div>
+
+  <div class="layout single">
+    <div class="panel">
+      <div class="toolrow">
+        <div class="filterrow" data-tabs="proglist">
+          <button class="tab active" data-tab-target="all">全部</button>
+          <button class="tab" data-tab-target="draft">草稿</button>
+          <button class="tab" data-tab-target="done">已完成</button>
+        </div>
+        <input class="search" type="text" placeholder="搜索节目名称">
+        <a class="pill-btn primary" href="07-program-builder.html">+ 新建节目</a>
+      </div>
+
+      <table class="datatable">
+        <thead><tr><th>program_id</th><th>节目名称</th><th>音乐</th><th>机器人数量</th><th>灯光提示点</th><th>状态</th><th>创建人 / 时间</th><th>操作</th></tr></thead>
+        <tbody id="progBody"></tbody>
+      </table>
+      <p class="panel-note">节目发布后由现场执行人员在用户APP中查询、关联实体机器人并触发离线包下发。</p>
+    </div>
+  </div>
+
+  <div class="hint-bar"><span><b>提示：</b>点击顶部分组筛选草稿/已完成节目；「发布」操作会将状态置为已完成（演示）。</span></div>
+
+  <script src="../js/common.js"></script>
+  <script>
+    const programs = [
+      {id:'PRG-0001', name:'启航开幕式群舞', music:'《启航》主题曲', count:5, cues:4, status:'草稿', creator:'张编排', time:'2026-08-03 14:20'},
+      {id:'PRG-0002', name:'节庆巡游互动秀', music:'节庆欢乐版', count:3, cues:2, status:'已完成', creator:'陈编排', time:'2026-08-01 09:40'},
+      {id:'PRG-0003', name:'夜场灯光谢幕', music:'《启航》主题曲', count:5, cues:6, status:'已完成', creator:'张编排', time:'2026-07-29 20:05'},
+      {id:'PRG-0004', name:'儿童互动专场', music:'开场鼓点 Beat', count:2, cues:1, status:'草稿', creator:'陈编排', time:'2026-08-03 10:12'},
+    ];
+    function renderTable(filter) {
+      const rows = programs.filter(p => filter==='all' || (filter==='draft'&&p.status==='草稿') || (filter==='done'&&p.status==='已完成'));
+      document.getElementById('progBody').innerHTML = rows.map(p => `
+        <tr>
+          <td style="color:var(--text-faint); font-size:12px;">${p.id}</td>
+          <td style="font-weight:700;">${p.name}</td>
+          <td style="font-size:12px; color:var(--text-dim);">${p.music}</td>
+          <td>${p.count}</td>
+          <td>${p.cues}</td>
+          <td><span class="badge ${p.status==='已完成'?'ok':'warn'}">${p.status}</span></td>
+          <td style="font-size:12px; color:var(--text-dim);">${p.creator}<br>${p.time}</td>
+          <td>
+            <div style="display:flex; gap:6px;">
+              <a class="btn small ghost" href="07-program-builder.html">编辑</a>
+              ${p.status==='草稿' ? `<button class="btn small primary" onclick="publish('${p.id}')">发布</button>` : `<a class="btn small ghost" href="09-app-onsite.html">现场执行</a>`}
+            </div>
+          </td>
+        </tr>`).join('');
+    }
+    renderTable('all');
+    document.querySelectorAll('[data-tabs="proglist"] .tab').forEach(btn=>{
+      btn.addEventListener('click', ()=> renderTable(btn.getAttribute('data-tab-target')));
+    });
+    function publish(id) {
+      const p = programs.find(x=>x.id===id); p.status='已完成';
+      renderTable(document.querySelector('[data-tabs="proglist"] .tab.active').getAttribute('data-tab-target'));
+      toast(id+' 已发布为「已完成」');
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>机器人仿真控制台 · 机器人赛会演艺</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/common.css">
+<style>
+  .layout3 { display:grid; grid-template-columns: 260px 1fr 320px; gap:18px; padding:0 32px 8px; align-items:start; }
+  @media (max-width:1150px){ .layout3{grid-template-columns:1fr;} }
+  .queueitem { display:flex; flex-direction:column; gap:4px; padding:10px 12px; border-radius:10px; border:1px solid var(--border-soft); margin-bottom:8px; cursor:pointer; }
+  .queueitem.active { border-color: var(--accent); background: var(--accent-soft); }
+  .queueitem .qn { font-size:12.5px; font-weight:700; display:flex; align-items:center; gap:6px; }
+  .queueitem .qm { font-size:10.5px; color:var(--text-faint); }
+  .modelchip { font-size:9.5px; font-weight:800; padding:1px 6px; border-radius:999px; border:1px solid currentColor; }
+  .stage { background:#04070d; border-radius:14px; height:260px; position:relative; display:flex; align-items:center; justify-content:center; overflow:hidden;}
+  .heat { display:flex; align-items:flex-end; gap:2px; height:70px; margin-top:8px; }
+  .heatbar { width:4px; border-radius:2px 2px 0 0; background: var(--ok); }
+  .heatbar.warn { background: var(--warn); }
+  .heatbar.danger { background: var(--danger); }
+  .checkrow { display:flex; align-items:center; justify-content:space-between; padding:10px 0; border-bottom:1px solid var(--border-soft); font-size:12.5px;}
+  .checkrow:last-child{border-bottom:none;}
+  .stagehead { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .stagehead .stagebadge { width:20px; height:20px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:800; border:1px solid var(--border); flex-shrink:0; }
+  .stagehead .stagebadge.done { background:var(--ok); border-color:var(--ok); color:#04150a; }
+  .stagehead .stagebadge.active { background:var(--accent); border-color:var(--accent); color:#04150a; }
+  .stage2wrap { position:relative; }
+  .stage2lockmask { font-size:12px; color:var(--text-faint); padding:14px; background:var(--panel-2); border:1px dashed var(--border-soft); border-radius:10px; text-align:center; }
+  .modelpicker { display:flex; gap:8px; margin-top:10px; }
+  .modelpicker .mbtn { flex:1; padding:9px 6px; border-radius:10px; border:1px solid var(--border); background:var(--panel-2); color:var(--text-dim); font-size:11.5px; font-weight:700; text-align:center; cursor:pointer; }
+  .modelpicker .mbtn.active { border-color:var(--accent); background:var(--accent-soft); color:var(--accent); }
+  .pipestep { display:flex; align-items:center; gap:10px; font-size:12.5px; color:var(--text-dim); padding:3px 0; }
+  .pipestep .idxc { width:20px;height:20px;border-radius:50%; border:1px solid var(--border); display:flex; align-items:center; justify-content:center; font-size:10px; font-weight:800; flex-shrink:0;}
+  .pipestep.done .idxc { background: var(--ok); border-color:var(--ok); color:#04150a;}
+  .pipestep.active .idxc { background: var(--accent); border-color:var(--accent); color:#04150a;}
+</style>
+</head>
+<body class="theme-dark">
+
+  <div class="topbar">
+    <div class="brandblock">
+      <span class="eyebrow">后台管理平台 / 机器人仿真服务 · 逻辑独立子模块</span>
+      <h1 class="pagetitle">机器人仿真控制台<small>阶段①物理引擎校验（关节限位/平衡/碰撞/扭矩） → 阶段②BeyondMimic闭环训练 → 产出舞蹈库</small></h1>
+    </div>
+    <div class="topnav">
+      <a class="navlink" href="../index.html">← 返回总览</a>
+      <a class="navlink" href="04-robot-sequence-workbench.html">机器人动作序列工作台</a>
+      <a class="navlink" href="06-dance-library.html">舞蹈库 →</a>
+    </div>
+  </div>
+
+  <div class="hint-bar" style="padding-top:0;"><span><b>说明：</b>这个页面不做"人体骨骼→机器人"的动作映射——那一步（人机动作对照）在上一步「机器人动作序列工作台」里已经完成。这里承接的是已经转化/直接创建好的机器人关节轨迹，先做一次轻量物理校验（几秒钟内筛掉明显不可行的动作），通过后再用 BeyondMimic 训练一个能在真机上抗干扰稳定执行的闭环控制策略（更贵更慢，所以放在物理校验之后才做）。</span></div>
+
+  <div class="layout3">
+    <!-- 左：仿真队列 -->
+    <div class="panel">
+      <div class="panel-title">仿真队列</div>
+      <div style="margin-top:12px;" id="queueList"></div>
+      <p class="panel-note">物理引擎仿真为独立子模块（未来可平滑升级至云端算力集群），队列按提交顺序处理。</p>
+
+      <div class="panel-title" style="margin-top:18px;">机型 robot_model</div>
+      <div class="modelpicker" id="modelPicker"></div>
+      <p class="panel-note" id="modelNote">—</p>
+    </div>
+
+    <!-- 中：监测 -->
+    <div class="panel">
+      <div class="panel-head">
+        <div><div class="panel-title">Kinematic Monitor</div><div class="panel-sub" id="curName">G1_开场群体挥手迎宾</div></div>
+        <span class="badge" id="simStatusBadge">待仿真</span>
+      </div>
+      <div class="stage">
+        <span class="badge accent" id="stageModelTag" style="position:absolute; top:12px; left:12px;">G1 · 29-DOF</span>
+        <canvas id="simSkel" style="width:100%;height:100%;"></canvas>
+      </div>
+
+      <div class="panel-title" style="margin-top:18px;">Discontinuity Map · 时间轴异常热度</div>
+      <div class="heat" id="heatRow"></div>
+
+      <div class="statgrid" style="margin-top:16px;">
+        <div class="stat"><div class="k">关节超限</div><div class="v" id="stJoint">—</div></div>
+        <div class="stat"><div class="k">峰值扭矩</div><div class="v" id="stTorque">—</div></div>
+        <div class="stat"><div class="k">左踝线速度</div><div class="v" id="stVel">—</div></div>
+        <div class="stat"><div class="k">平衡评分</div><div class="v" id="stBal">—</div></div>
+      </div>
+    </div>
+
+    <!-- 右：两阶段校验与训练 -->
+    <div class="panel">
+      <div class="stagehead">
+        <div class="panel-title">阶段① 物理引擎校验</div>
+        <span class="stagebadge" id="stage1Badge">1</span>
+      </div>
+      <div style="margin-top:8px;">
+        <div class="checkrow"><span>关节限位 Joint Limit</span><span class="badge" id="chk1">待检</span></div>
+        <div class="checkrow"><span>平衡 Balance</span><span class="badge" id="chk2">待检</span></div>
+        <div class="checkrow"><span>碰撞 Collision</span><span class="badge" id="chk3">待检</span></div>
+        <div class="checkrow"><span>扭矩 Torque</span><span class="badge" id="chk4">待检</span></div>
+      </div>
+      <button class="btn primary" style="margin-top:16px;" id="runSimBtn">▶ 开始仿真校验</button>
+
+      <div class="panel" style="background:var(--panel-2); box-shadow:none; padding:14px; margin-top:12px;">
+        <div id="simResultBox" style="font-size:12.5px; color:var(--text-dim); line-height:1.7;">尚未生成仿真回放视频</div>
+      </div>
+      <div class="btnrow" style="margin-top:10px;">
+        <button class="btn danger" id="rollbackBtn" style="display:none;" onclick="rollback()">退回来源修改</button>
+      </div>
+
+      <div class="stagehead" style="margin-top:22px;">
+        <div class="panel-title">阶段② BeyondMimic 闭环训练</div>
+        <span class="stagebadge" id="stage2Badge">2</span>
+      </div>
+      <div class="stage2wrap" style="margin-top:8px;">
+        <div class="stage2lockmask" id="stage2Lock">需先通过阶段①物理校验，才能对这条轨迹训练闭环控制策略</div>
+        <div id="stage2Body" style="display:none;">
+          <div class="field"><label>域随机化强度（sim-to-real 鲁棒性）</label>
+            <select id="domainRandSel">
+              <option>低（质量±5% / 摩擦±5%）</option>
+              <option selected>中（质量±15% / 摩擦±15% / 传感器噪声）</option>
+              <option>高（质量±30% / 摩擦±30% / 电机延迟扰动）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-bottom:0;">
+              <input type="checkbox" id="diffusionToggle" checked style="width:auto;">
+              同步训练引导扩散层（部署后支持可控生成/动作变体）
+            </label>
+          </div>
+          <button class="btn primary" id="runTrainBtn">▶ 开始 BeyondMimic 训练</button>
+          <div class="progress" style="margin-top:12px;"><span id="trainBar" style="width:0%"></span></div>
+          <div id="trainSteps" style="margin-top:8px;"></div>
+          <div class="panel" style="background:var(--panel-2); box-shadow:none; padding:14px; margin-top:12px;">
+            <div id="trainResultBox" style="font-size:12.5px; color:var(--text-dim); line-height:1.7;">尚未开始训练</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="btnrow" style="margin-top:16px;">
+        <button class="btn danger" id="retrainBtn" style="display:none;" onclick="runTraining()">调整参数重新训练</button>
+        <button class="btn primary" id="toDanceBtn" style="display:none;" onclick="toDance()">训练通过 · 产出舞蹈库 →</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="hint-bar"><span><b>提示：</b>阶段①发现问题时统一回退到「产生它的来源」：转化生成→退回对应人动作序列；直接创建→退回机器人动作序列本身，就地修改。阶段②训练效果不理想可直接调高域随机化强度重新训练，不需要退回上游。</span></div>
+
+  <script src="../js/common.js"></script>
+  <script>
+    const robotModels = {
+      G1: { label:'宇树 G1', dof:29, color:'#f5a623', torque:'45 N·m', note:'全尺寸通用型 · 身高约127cm · 适配舞蹈/巡检/播报类动作' },
+      H2: { label:'H2 全尺寸型', dof:43, color:'#5b9bff', torque:'90 N·m', note:'更高大更强力 · 身高约180cm · 适合大幅度舞台动作与负重表演' },
+      R1: { label:'R1 轻量型', dof:20, color:'#3ddc84', torque:'18 N·m', note:'轻量互动型 · 身高约95cm · 适合近距离观众互动场景' },
+    };
+    let curModel = 'G1';
+
+    const queue = [
+      {n:'G1_开场群体挥手迎宾', src:'转化生成 · 入口A', status:'仿真中', active:true, model:'G1'},
+      {n:'H2_队形交叉步组合', src:'直接创建 · 入口B', status:'排队中', active:false, model:'H2'},
+      {n:'R1_近场互动挥手', src:'转化生成 · 入口A', status:'排队中', active:false, model:'R1'},
+      {n:'G1_谢幕鞠躬序列', src:'转化生成 · 入口A', status:'已通过', active:false, model:'G1'},
+    ];
+    function renderQueue() {
+      document.getElementById('queueList').innerHTML = queue.map(q => {
+        const rm = robotModels[q.model];
+        return `<div class="queueitem ${q.active?'active':''}">
+          <div class="qn"><span class="modelchip" style="color:${rm.color}">${q.model}</span>${q.n}</div>
+          <div class="qm">${q.src} · ${q.status}</div>
+        </div>`;
+      }).join('');
+    }
+    renderQueue();
+
+    function renderModelPicker() {
+      document.getElementById('modelPicker').innerHTML = Object.keys(robotModels).map(k => {
+        const rm = robotModels[k];
+        return `<button type="button" class="mbtn ${k===curModel?'active':''}" data-k="${k}" style="${k===curModel?`color:${rm.color};border-color:${rm.color};background:${rm.color}22;`:''}">${k}</button>`;
+      }).join('');
+      document.querySelectorAll('.mbtn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          curModel = btn.getAttribute('data-k');
+          renderModelPicker();
+          applyModel();
+          toast('已切换机型：' + robotModels[curModel].label);
+        });
+      });
+      document.getElementById('modelNote').textContent = robotModels[curModel].note;
+    }
+
+    let simSkelStop = null;
+    function applyModel() {
+      const rm = robotModels[curModel];
+      document.getElementById('stageModelTag').textContent = `${curModel} · ${rm.dof}-DOF`;
+      document.getElementById('modelNote').textContent = rm.note;
+      if (simSkelStop) simSkelStop();
+      simSkelStop = startSkeletonPreview(document.getElementById('simSkel'), { color: rm.color });
+    }
+
+    document.getElementById('heatRow').innerHTML = Array.from({length:60}).map(()=>{
+      const v = Math.random();
+      const cls = v>0.85?'danger':v>0.6?'warn':'';
+      return `<div class="heatbar ${cls}" style="height:${10+v*55}px"></div>`;
+    }).join('');
+
+    renderModelPicker();
+    applyModel();
+
+    // ---- 阶段① 物理引擎校验 ----
+    let attempt = 0;
+    let stage1Passed = false;
+    document.getElementById('runSimBtn').addEventListener('click', () => {
+      attempt++;
+      document.getElementById('stage1Badge').classList.remove('done');
+      document.getElementById('stage1Badge').classList.add('active');
+      document.getElementById('simStatusBadge').textContent = '仿真中';
+      document.getElementById('simStatusBadge').className = 'badge warn';
+      ['chk1','chk2','chk3','chk4'].forEach(id=>{ const el=document.getElementById(id); el.textContent='检测中'; el.className='badge warn'; });
+      document.getElementById('runSimBtn').disabled = true;
+      document.getElementById('rollbackBtn').style.display='none';
+
+      let i = 0;
+      const ids = ['chk1','chk2','chk3','chk4'];
+      const labels = ['关节限位','平衡','碰撞','扭矩'];
+      const timer = setInterval(() => {
+        // 第一次仿真人为制造一次「碰撞」不通过，第二次起全部通过，用于演示回退与重新提交路径
+        const pass = attempt > 1 || labels[i] !== '碰撞';
+        const el = document.getElementById(ids[i]);
+        el.textContent = pass ? '通过' : '未通过';
+        el.className = 'badge ' + (pass ? 'ok' : 'danger');
+        i++;
+        if (i >= ids.length) {
+          clearInterval(timer);
+          document.getElementById('stJoint').textContent = attempt>1 ? '0' : '2';
+          document.getElementById('stJoint').className = 'v ' + (attempt>1?'ok':'danger');
+          document.getElementById('stTorque').textContent = '38.6 ' + robotModels[curModel].torque.split(' ')[1];
+          document.getElementById('stVel').textContent = '1.62 m/s';
+          document.getElementById('stBal').textContent = attempt>1 ? '96' : '71';
+          document.getElementById('stBal').className = 'v ' + (attempt>1?'ok':'warn');
+          stage1Passed = attempt > 1;
+          document.getElementById('runSimBtn').disabled = false;
+          document.getElementById('simStatusBadge').textContent = stage1Passed ? '阶段①通过' : '未通过';
+          document.getElementById('simStatusBadge').className = 'badge ' + (stage1Passed?'ok':'danger');
+          document.getElementById('simResultBox').innerHTML = stage1Passed
+            ? `last_simulation_result：<b style="color:var(--ok)">通过</b><br>last_simulation_video_url：/sim/replay_${Date.now()}.mp4<br>物理可行性校验通过，可进入阶段②闭环训练。`
+            : `last_simulation_result：<b style="color:var(--danger)">未通过</b><br>问题：碰撞检测触发（左手臂与躯干在 F0892 附近穿模）<br>建议：退回来源调整动作衔接后重新提交，暂不进入训练阶段。`;
+          document.getElementById('rollbackBtn').style.display = stage1Passed ? 'none' : 'inline-flex';
+          document.getElementById('stage1Badge').classList.remove('active');
+          if (stage1Passed) {
+            document.getElementById('stage1Badge').classList.add('done');
+            document.getElementById('stage2Lock').style.display = 'none';
+            document.getElementById('stage2Body').style.display = '';
+          }
+          toast(stage1Passed ? '阶段①通过，可以开始训练' : '阶段①未通过，请查看回退建议');
+        }
+      }, 500);
+    });
+
+    // ---- 阶段② BeyondMimic 闭环训练 ----
+    let trainAttempt = 0;
+    const trainSteps = ['并行仿真环境初始化（域随机化）','PPO 策略训练（跟踪奖励，反复 rollout）','抗扰动鲁棒性验证','引导扩散层蒸馏（可选）','策略导出 ONNX'];
+    function renderTrainSteps() {
+      document.getElementById('trainSteps').innerHTML = trainSteps.map((s,i) => `<div class="pipestep" data-i="${i}"><span class="idxc">${i+1}</span><span>${s}</span></div>`).join('');
+    }
+    renderTrainSteps();
+
+    document.getElementById('runTrainBtn').addEventListener('click', runTraining);
+    function runTraining() {
+      if (!stage1Passed) { toast('请先通过阶段①物理校验'); return; }
+      trainAttempt++;
+      const useDiffusion = document.getElementById('diffusionToggle').checked;
+      const steps = useDiffusion ? trainSteps : trainSteps.filter(s => !s.includes('引导扩散'));
+      document.getElementById('trainSteps').innerHTML = steps.map((s,i) => `<div class="pipestep" data-i="${i}"><span class="idxc">${i+1}</span><span>${s}</span></div>`).join('');
+      document.getElementById('stage2Badge').classList.add('active');
+      document.getElementById('runTrainBtn').disabled = true;
+      document.getElementById('retrainBtn').style.display = 'none';
+      document.getElementById('toDanceBtn').style.display = 'none';
+      document.getElementById('trainResultBox').textContent = '训练中，请稍候…（原型演示为模拟进度，非真实训练耗时）';
+      toast('开始 BeyondMimic 训练…');
+
+      let p = 0;
+      const stepEls = document.querySelectorAll('#trainSteps .pipestep');
+      const timer = setInterval(() => {
+        p += 4;
+        document.getElementById('trainBar').style.width = Math.min(p,100) + '%';
+        const activeIdx = Math.min(Math.floor(p / (100/steps.length)), steps.length-1);
+        stepEls.forEach((el,i) => {
+          el.classList.toggle('done', i < activeIdx);
+          el.classList.toggle('active', i === activeIdx && p < 100);
+        });
+        if (p >= 100) {
+          clearInterval(timer);
+          stepEls.forEach(el => el.classList.add('done'));
+          document.getElementById('stage2Badge').classList.remove('active');
+          document.getElementById('runTrainBtn').disabled = false;
+          // 第一次训练人为制造一次"跟踪误差偏大"，第二次起收敛通过，用于演示重新训练路径
+          const trainPassed = trainAttempt > 1;
+          const rm = robotModels[curModel];
+          if (trainPassed) {
+            document.getElementById('stage2Badge').classList.add('done');
+            document.getElementById('trainResultBox').innerHTML =
+              `训练结果：<b style="color:var(--ok)">收敛通过</b><br>
+               机型：${curModel}（${rm.dof}-DOF）<br>
+               跟踪误差：2.1cm（末端位置均方根）<br>
+               抗扰动测试：外力扰动下 18/20 次保持平衡<br>
+               ${useDiffusion ? '引导扩散层：已同步蒸馏，支持部署后可控变体生成<br>' : ''}
+               policy_url：/policy/${curModel.toLowerCase()}_${Date.now()}.onnx`;
+            document.getElementById('toDanceBtn').style.display = 'inline-flex';
+            document.getElementById('retrainBtn').style.display = 'none';
+          } else {
+            document.getElementById('trainResultBox').innerHTML =
+              `训练结果：<b style="color:var(--warn)">跟踪误差偏大，未完全收敛</b><br>
+               跟踪误差：9.4cm（末端位置均方根，超出 5cm 目标）<br>
+               抗扰动测试：外力扰动下 11/20 次保持平衡<br>
+               建议：调高域随机化强度或增加训练轮次后重新训练。`;
+            document.getElementById('retrainBtn').style.display = 'inline-flex';
+          }
+          toast(trainPassed ? 'BeyondMimic 训练收敛，可产出舞蹈库' : '训练效果不理想，建议调整参数重试');
+        }
+      }, 160);
+    }
+
+    function rollback() {
+      toast('已退回来源：机器人动作序列工作台（就地修改衔接过渡）');
+      setTimeout(()=>{ window.location.href = '04-robot-sequence-workbench.html'; }, 700);
+    }
+    function toDance() {
+      toast('训练通过，正在产出舞蹈库 →');
+      setTimeout(()=>{ window.location.href = '06-dance-library.html'; }, 700);
+    }
+  </script>
+</body>
+</html>

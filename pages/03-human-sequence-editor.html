@@ -1,0 +1,1171 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>人体动作序列工作台 · 机器人赛会演艺</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/common.css">
+<style>
+  .layout3 { display:grid; grid-template-columns: 300px 1fr 300px; gap:18px; padding: 0 32px 8px; }
+  .layout3 > .leftstack { align-self:start; }
+  @media (max-width:1150px){ .layout3{grid-template-columns:1fr;} }
+  .stagestrip { display:flex; align-items:center; gap:6px; margin-bottom:14px; flex-wrap:wrap; }
+  .stagestrip .stagearrow { color:var(--text-faint); font-size:12px; }
+  .stagestrip .stagechip { padding:4px 10px; border-radius:999px; border:1px solid var(--border); font-size:11.5px; color:var(--text-faint); }
+  .stagestrip .stagechip.current { border-color:var(--accent); color:var(--accent); background:var(--accent-soft); font-weight:700; }
+  .stagestrip .stagechip.done { border-color:var(--ok); color:var(--ok); background:rgba(61,220,132,.08); }
+  .rlane-empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-size:12px; color:var(--text-faint); text-align:center; padding:0 20px; }
+  .chiplist { display:flex; flex-direction:column; gap:8px; max-height:200px; overflow-y:auto; }
+  .chip { display:flex; justify-content:space-between; align-items:center; background:var(--panel-2); border:1px solid var(--border-soft); border-radius:10px; padding:8px 10px; font-size:12px; }
+  .chip button { font-size:11px; padding:5px 9px; }
+  .previewsplit { display:flex; gap:10px; }
+  .previewbox { background:#04070d; border-radius:14px; height: 300px; display:flex; align-items:center; justify-content:center; position:relative; overflow:hidden; flex:1; min-width:0; }
+  .previewtabs { position:absolute; top:0; left:0; right:0; display:flex; gap:2px; padding:6px 6px 0; z-index:6; }
+  .previewtabs .previewtab { padding:6px 10px; border-radius:8px 8px 0 0; border:1px solid var(--border-soft); border-bottom:none; background:rgba(4,7,13,.6); color:var(--text-faint); font-size:11px; font-weight:700; cursor:pointer; display:flex; align-items:center; gap:6px; }
+  .previewtabs .previewtab.active { background:#0c1220; color:var(--text); border-color:var(--accent); }
+  .previewtabs .previewtab .tabclose { font-size:10px; opacity:.55; }
+  .previewtabs .previewtab .tabclose:hover { opacity:1; color:var(--danger); }
+  .tabpage { position:absolute; left:0; right:0; bottom:0; top:34px; display:flex; align-items:center; justify-content:center; }
+  .previewbox .badge { position:absolute; top:12px; left:12px; }
+  .previewbox .label { position:absolute; bottom:12px; right:14px; font-size:11px; color:var(--text-faint); max-width:70%; text-align:right; }
+  .previewclose {
+    position:absolute; top:10px; right:10px; width:22px; height:22px; border-radius:50%;
+    background:rgba(4,7,13,.75); color:#fff; border:1px solid rgba(255,255,255,.25);
+    font-size:11px; line-height:1; cursor:pointer; z-index:5; display:flex; align-items:center; justify-content:center;
+  }
+  .previewclose:hover { background:rgba(239,91,91,.65); border-color:rgba(239,91,91,.8); }
+  .transportrow { display:flex; align-items:center; gap:12px; margin-top:12px; }
+  .transportrow input[type=range]{ flex:1; }
+  .transportsplit { display:flex; gap:10px; }
+  .transportsplit .transportrow { flex:1; min-width:0; }
+
+  .rangerow { display:flex; gap:8px; }
+  .rangerow .field { flex:1; margin-bottom:0; }
+  .locknote { font-size:11px; color:var(--text-faint); margin-top:6px; display:flex; align-items:center; gap:5px; }
+  .locknote.on { color: var(--accent); }
+
+  /* 段落模板多选（连续区间） */
+  .chiprow { display:flex; flex-wrap:wrap; gap:6px; }
+  .sectionchip { font-size:11px; padding:6px 10px; border-radius:999px; border:1px solid var(--border); background:var(--panel-2); color:var(--text-dim); cursor:pointer; }
+  .sectionchip.in-range { background:var(--accent-soft); color:var(--accent); border-color:var(--accent); font-weight:700; }
+  .selhint { font-size:11px; color:var(--text-faint); margin-top:8px; line-height:1.6; }
+
+  /* 音乐轨道（全曲选择器） */
+  .music-lane { position:relative; height:74px; background:var(--panel-2); border:1px solid var(--border-soft); border-radius:10px; overflow:hidden; }
+  .track-lane.ruler-lane { background:transparent; border:none; overflow:visible; height:20px; }
+  .music-sections { position:absolute; inset:0; display:flex; z-index:1; }
+  .music-sections div { border-right:1px solid rgba(255,255,255,.06); font-size:9.5px; color:var(--text-faint); display:flex; align-items:flex-start; padding:4px 6px; box-sizing:border-box; }
+  .music-wave { position:absolute; left:0; right:0; bottom:0; height:44px; display:flex; align-items:flex-end; gap:2px; padding:0 2px; z-index:1; }
+  .music-wave .wb { flex:1; background: rgba(45,214,196,.35); border-radius:1px 1px 0 0; }
+  .beat-ticks { position:absolute; inset:0; z-index:2; pointer-events:none; }
+  .beat-ticks .tick { position:absolute; bottom:0; width:1px; background: rgba(255,255,255,.22); }
+  .beat-ticks .tick.bar { background: var(--accent); opacity:.75; width:2px; }
+  .beat-ticks .barlabel { position:absolute; top:3px; transform:translateX(3px); font-size:9px; font-weight:800; color:var(--accent); background:rgba(4,7,13,.6); padding:0 4px; border-radius:3px; line-height:1.5; }
+  .trim-mask { position:absolute; top:0; bottom:0; left:0; background: rgba(4,7,13,.72); z-index:3; }
+  .trim-mask.right { left:auto; right:0; }
+  .trim-window { position:absolute; top:0; bottom:0; border-left:2px solid var(--accent); border-right:2px solid var(--accent); background: rgba(45,214,196,.06); z-index:3; }
+  .trim-handle { position:absolute; top:0; bottom:0; width:14px; margin-left:-7px; cursor: ew-resize; z-index:4; display:flex; align-items:center; justify-content:center; }
+  .trim-handle::after { content:''; width:4px; height:26px; border-radius:3px; background: var(--accent); box-shadow:0 0 0 2px rgba(4,7,13,.6); }
+  .trim-handle.locked { cursor: default; opacity:.5; }
+  .trim-time { position:absolute; bottom:2px; font-size:9px; font-weight:800; color: var(--accent); background: rgba(4,7,13,.7); padding:1px 4px; border-radius:4px; z-index:4; white-space:nowrap; }
+  .trim-time.start { transform: translateX(2px); }
+  .trim-time.end { transform: translateX(-100%) translateX(-2px); }
+  .zoom-caret-row { position:relative; height:16px; }
+  .zoom-caret { position:absolute; top:-3px; transform:translateX(-50%); color:var(--accent); font-size:14px; line-height:1; }
+  .zoom-caret small { display:block; font-size:9px; color:var(--text-faint); white-space:nowrap; transform:translateX(-50%); margin-top:-2px; }
+  .lanehead { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:8px; }
+  .lanehead .tag { font-size:10.5px; color:var(--text-faint); }
+  .warntext { font-size:11.5px; color:var(--warn); margin-top:8px; }
+
+  /* 可拖拽的动作片段块 */
+  #actionLane .track-block { cursor: grab; user-select: none; touch-action: none; }
+  #actionLane .track-block.dragging { cursor: grabbing; opacity: .82; z-index: 6; }
+  #actionLane .blocklabel { overflow:hidden; text-overflow:ellipsis; pointer-events:none; }
+  #actionLane .reshandle { position:absolute; right:0; top:0; bottom:0; width:9px; cursor: ew-resize; }
+  #actionLane .reshandle::after { content:''; position:absolute; right:2px; top:8px; bottom:8px; width:2px; border-radius:2px; background: currentColor; opacity:.5; }
+  #actionLane .track-block:hover .reshandle::after { opacity:.9; }
+  #actionLane .track-block.selected { box-shadow: 0 0 0 2px #fff, 0 0 10px rgba(255,255,255,.55); }
+  #actionLane { cursor: text; }
+  .chip .chipbtns { display:flex; gap:6px; }
+  .seqtool { padding:5px 9px !important; font-size:12px; width:auto !important; }
+  .seqtool.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+
+  /* 参照剪辑软件：标尺在最上方，播放头（三角形手柄+时码牌）与刻度网格线从标尺往下贯穿动作序列、音乐片段两条轨道 */
+  .tracks-wrap { position: relative; }
+  .ruler-row { margin-bottom: 4px; }
+  .grid-overlay { position:absolute; left:96px; right:0; pointer-events:none; z-index:3; }
+  .grid-overlay .gline { position:absolute; top:0; bottom:0; width:1px; background: rgba(255,255,255,.14); }
+  .grid-overlay .gline.first { background: rgba(255,255,255,.3); }
+  .playhead-overlay { position:absolute; width:2px; background:#5ec8ff; box-shadow:0 0 8px rgba(94,200,255,.7); pointer-events:none; z-index:8; }
+  .playhead-handle {
+    position:absolute; top:-13px; left:50%; transform:translateX(-50%);
+    width:16px; height:13px; background:#5ec8ff;
+    clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%);
+    cursor: ew-resize; pointer-events:auto;
+  }
+  .playhead-tc {
+    position:absolute; bottom:100%; left:50%; transform:translateX(-50%); margin-bottom:5px;
+    background:#5ec8ff; color:#04150a; font-size:10px; font-weight:800;
+    padding:2px 7px; border-radius:4px; white-space:nowrap; pointer-events:none;
+  }
+  @media (max-width:1150px){ .grid-overlay { left:0; } }
+</style>
+</head>
+<body class="theme-dark">
+
+  <div class="topbar">
+    <div class="brandblock">
+      <span class="eyebrow">后台管理平台 / 动作设计与编排人员 · 入口 A</span>
+      <h1 class="pagetitle">人体动作序列工作台<small>选定音乐并裁剪片段 → 拼接人体原子动作 → 本地预览 → 提交转化为机器人动作</small></h1>
+    </div>
+    <div class="topnav">
+      <a class="navlink" href="../index.html">← 返回总览</a>
+      <a class="navlink" href="02-material-library.html">素材库</a>
+      <button class="pill-btn primary" onclick="submitConvert()" title="按人机动作对照关系生成机器人映射序列，跳转至机器人动作序列工作台">生成机器人映射序列 →</button>
+    </div>
+  </div>
+
+  <div class="layout3">
+    <!-- 左：序列信息（可收起） + 原子动作库（独立窗口，可搜索/筛选） -->
+    <div class="leftstack">
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">序列信息<span id="seqInfoCollapsedName" style="display:none; color:var(--text-faint); font-weight:400;"></span></div>
+          <button type="button" class="btn small ghost" id="toggleSeqInfoBtn" style="padding:4px 10px;">收起 ▲</button>
+        </div>
+        <div id="seqInfoBody">
+          <div class="field" style="margin-top:10px;">
+            <label>sequence_name 序列名称</label>
+            <input type="text" value="开场·群体挥手迎宾" id="seqName">
+          </div>
+          <div class="field">
+            <label>music_id 选定音乐（剪辑前先选定，避免节奏对不上）</label>
+            <select id="musicSel"></select>
+          </div>
+          <div class="field" id="manualBpmField" style="display:none;">
+            <label>节拍参考 BPM（无音乐时手动指定）</label>
+            <input type="number" id="manualBpmInput" value="120" min="40" max="240">
+          </div>
+
+          <div id="segmentTemplateBlock">
+            <div class="panel-title" style="margin-top:16px;">音乐片段裁剪</div>
+            <div class="field" style="margin-top:10px;">
+              <label>music_segment_ref 时间段模板</label>
+              <div class="chiprow" id="sectionChips"></div>
+              <div class="selhint" id="selHint">已锁定：前奏（Shift+点击可扩展区间）</div>
+              <button type="button" class="btn small ghost" id="unlockBtn" style="width:100%; margin-top:8px;">解锁 · 自由裁剪</button>
+            </div>
+          </div>
+          <p class="panel-note" id="noMusicHint" style="display:none;">未使用音乐：可直接设置开始/结束时间，节拍按手动 BPM 生成。</p>
+          <div class="rangerow">
+            <div class="field"><label>开始时间</label><input type="text" id="startInput" value="0:00"></div>
+            <div class="field"><label>结束时间</label><input type="text" id="endInput" value="0:00"></div>
+          </div>
+          <div class="locknote" id="lockNote"></div>
+        </div>
+      </div>
+
+      <div class="panel" id="atomicPoolPanel">
+        <div class="panel-title">原子动作库</div>
+        <input type="text" id="poolSearch" placeholder="按名称搜索…" style="margin-top:10px; width:100%; background:var(--panel-2); border:1px solid var(--border); color:var(--text); border-radius:10px; padding:9px 12px; font-size:13px;">
+        <div class="chiprow" id="poolCatFilter" style="margin-top:8px;"></div>
+        <div class="chiplist" id="actionPool" style="margin-top:10px; max-height:200px;"></div>
+        <p class="panel-note" id="poolEmptyNote" style="display:none;">没有匹配的动作，换个关键词或分类试试。</p>
+        <p class="panel-note">▶ 单独预览；+ 加入序列末尾，自动吸附节拍网格。</p>
+      </div>
+    </div>
+
+    <!-- 中：预览 + 时间轴 -->
+    <div class="panel">
+      <div class="stagestrip" id="stageStripH">
+        <span class="stagechip" id="hStripStage1">① 编排动作序列</span>
+        <span class="stagearrow">→</span>
+        <span class="stagechip" id="hStripStage2">② 人体动作仿真</span>
+        <span class="stagearrow">→</span>
+        <span class="stagechip" id="hStripStage3">③ 提交转化生成机器人动作序列</span>
+      </div>
+      <div class="panel-head">
+        <div><div class="panel-title">Motion Preview</div><div class="panel-sub">本地骨架轻量渲染</div></div>
+        <span class="badge" id="previewBadge">未预览</span>
+      </div>
+      <div class="previewsplit">
+        <div class="previewbox" id="mainPreviewBox">
+          <div class="previewtabs" id="previewTabs">
+            <button type="button" class="previewtab active" data-tab="edit">编排预览</button>
+            <button type="button" class="previewtab" data-tab="sim">仿真预览</button>
+            <button type="button" class="previewtab" data-tab="atomic" id="atomicTabBtn" style="display:none;">原子动作</button>
+          </div>
+          <div class="tabpage" id="editTabPage">
+            <span class="badge accent">编排窗口 · HUMAN FK</span>
+            <canvas id="skelCanvas" style="width:100%; height:100%;"></canvas>
+            <span class="label">atomic_action_list 拼接结果 · 供自查流畅度与美观度</span>
+          </div>
+          <div class="tabpage" id="simTabPage" style="display:none;">
+            <span class="badge ok">仿真窗口 · SIM</span>
+            <canvas id="simWindowCanvas" style="width:100%; height:100%; display:none;"></canvas>
+            <div class="rlane-empty" id="simTabEmpty">尚未仿真 · 点击右侧「② 人体动作仿真」开始</div>
+            <span class="label" id="simWindowLabel" style="display:none;">人体动作仿真回放 · 关节负荷/速度可行性验证</span>
+          </div>
+          <div class="tabpage" id="atomicTabPage" style="display:none;">
+            <span class="badge warn">ATOMIC · FK</span>
+            <canvas id="atomicSkelCanvas" style="width:100%; height:100%;"></canvas>
+            <span class="label" id="atomicLabel">原子动作预览</span>
+          </div>
+        </div>
+      </div>
+      <div class="transportsplit">
+        <div class="transportrow" id="atomicTransport" style="display:none;">
+          <button class="btn small" id="atomicPlayBtn">暂停</button>
+          <span style="font-size:12px; color:var(--text-faint);">循环播放原子动作</span>
+        </div>
+        <div class="transportrow" id="seqTransport">
+          <button class="btn small" id="playBtn">播放</button>
+          <input type="range" id="scrub" min="0" max="100" value="0">
+          <span style="font-size:12px; color:var(--text-faint); width:64px; text-align:right;" id="timeLbl">0:00/0:24</span>
+        </div>
+      </div>
+
+      <div class="panel-title" style="margin-top:22px;">时间轴</div>
+      <div class="timeline-wrap" style="margin-top:10px;">
+
+        <div id="fullSongOverviewBlock">
+          <div class="lanehead">
+            <span class="track-label" style="width:auto;">音乐轨道 · 全曲选择器</span>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span class="tag" id="musicMeta">—</span>
+              <button type="button" class="btn small ghost" id="toggleOverviewBtn" style="padding:4px 10px;">展开 ▼</button>
+            </div>
+          </div>
+          <div id="overviewWrap" style="display:none;">
+            <div class="music-lane" id="musicLane">
+              <div class="music-sections" id="musicSections"></div>
+              <div class="music-wave" id="musicWave"></div>
+              <div class="trim-mask" id="maskLeft"></div>
+              <div class="trim-mask right" id="maskRight"></div>
+              <div class="trim-window" id="trimWindow"></div>
+              <span class="trim-time start" id="trimTimeStart">0:00</span>
+              <span class="trim-time end" id="trimTimeEnd">0:00</span>
+              <div class="trim-handle" id="handleStart"></div>
+              <div class="trim-handle" id="handleEnd"></div>
+            </div>
+
+            <div class="zoom-caret-row"><span class="zoom-caret" id="zoomCaret">▾<small>选中片段 · 下方共用同一时间刻度↓</small></span></div>
+          </div>
+        </div>
+
+        <div class="lanehead" style="margin-bottom:6px;">
+          <span class="track-label" style="width:auto;">动作序列与音乐片段（共用时间刻度标尺，播放头贯穿两条轨道，参照剪辑软件常见布局）</span>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <span class="tag" id="zoomMeta">—</span>
+            <button type="button" class="btn small ghost seqtool" id="undoBtn" title="撤销（Ctrl+Z）" disabled>↺</button>
+            <button type="button" class="btn small ghost seqtool" id="redoBtn" title="重做（Ctrl+Shift+Z）" disabled>↻</button>
+            <button type="button" class="btn small ghost seqtool" id="snapToggleBtn" title="磁吸对齐开关">🧲</button>
+            <button type="button" class="btn small ghost seqtool" id="deleteSelBtn" title="删除选中片段">🗑</button>
+            <button type="button" class="btn small ghost seqtool" id="gotoStartBtn" title="播放头回到起点">⏮</button>
+          </div>
+        </div>
+        <div class="tracks-wrap" id="tracksWrap">
+          <div class="track-row ruler-row">
+            <div class="track-label"></div>
+            <div class="track-lane ruler-lane" id="timeRuler"></div>
+          </div>
+
+          <div class="grid-overlay" id="gridOverlay"></div>
+          <div class="playhead-overlay" id="playheadOverlay">
+            <div class="playhead-handle" id="playheadHandle">
+              <div class="playhead-tc" id="playheadTC">0:00</div>
+            </div>
+          </div>
+
+          <div class="track-row">
+            <div class="track-label" id="zoomTrackLabel">音乐片段</div>
+            <div class="track-lane" id="zoomLane" style="height:58px;">
+              <div class="music-wave" id="zoomWave"></div>
+              <div class="beat-ticks" id="zoomBeatTicks"></div>
+            </div>
+          </div>
+
+          <div class="track-row">
+            <div class="track-label">动作序列</div>
+            <div class="track-lane" id="actionLane" style="height:56px;"></div>
+          </div>
+        </div>
+        <p class="panel-note" style="margin-top:6px;">片段互斥不重叠，拖拽会被邻居卡住；Shift/Ctrl 多选可整体移动或拉伸。</p>
+        <div class="warntext" id="overflowWarn" style="display:none;"></div>
+      </div>
+      <div style="display:flex; justify-content:space-between; margin-top:14px;">
+        <button class="btn ghost small" onclick="clearSeq()">清空序列</button>
+        <button class="btn primary small" onclick="playSequenceFromStart()">▶ 播放序列</button>
+      </div>
+    </div>
+
+    <!-- 右：状态与提交（高度随中间面板拉伸，多余空间留空） -->
+    <div class="panel">
+      <div class="panel-head">
+        <div class="panel-title">状态<span id="statusCollapsedTag" style="display:none; color:var(--text-faint); font-weight:400;"></span></div>
+        <button type="button" class="btn small ghost" id="toggleStatusBtn" style="padding:4px 10px;">收起 ▲</button>
+      </div>
+      <div id="statusBody">
+        <div class="statgrid" style="margin-top:10px;">
+          <div class="stat"><div class="k">status</div><div class="v" id="statusVal" style="font-size:14px;">草稿</div></div>
+          <div class="stat"><div class="k">editor_id</div><div class="v" style="font-size:14px;">张编排</div></div>
+          <div class="stat"><div class="k">动作片段数</div><div class="v" id="segCount" style="font-size:14px;">0</div></div>
+          <div class="stat"><div class="k">动作总时长</div><div class="v" id="totalDur" style="font-size:14px;">0.0s</div></div>
+          <div class="stat" style="grid-column:span 2;"><div class="k">music_segment_ref 裁剪窗口</div><div class="v" id="windowDur" style="font-size:14px;">0.0s</div></div>
+        </div>
+
+        <button type="button" class="btn ghost" style="width:100%; margin-top:18px;" id="saveDraftBtn" onclick="saveHumanDraft()">保存编排草稿</button>
+
+        <div class="panel pipeline" id="humanSimPanel" style="box-shadow:none; background:var(--panel-2); margin-top:18px; opacity:.5;">
+          <div class="panel-head">
+            <div class="panel-title">② 人体动作仿真</div>
+            <span class="badge" id="humanSimBadge">待仿真</span>
+          </div>
+          <button type="button" class="btn primary" style="width:100%; margin-top:10px;" id="startHumanSimBtn" disabled title="请先在左侧编排至少一个动作">开始仿真 →</button>
+          <div id="humanSimResultWrap" style="display:none; margin-top:12px;">
+            <div class="statgrid">
+              <div class="stat"><div class="k">仿真结果</div><div class="v" id="humanSimResultVal" style="font-size:14px;">—</div></div>
+              <div class="stat"><div class="k">关节负荷峰值</div><div class="v" id="humanSimLoadVal" style="font-size:14px;">—</div></div>
+            </div>
+            <p class="panel-note" style="margin-top:8px;">仿真回放已在中间 Motion Preview 的「仿真窗口」中打开。</p>
+          </div>
+        </div>
+
+        <button type="button" class="btn primary" style="width:100%; margin-top:18px;" id="submitConvertBtn" disabled onclick="submitConvert()">生成机器人映射序列 →</button>
+        <p class="panel-note">仿真通过后，按人机动作对照关系生成机器人映射序列，跳转至「机器人动作序列工作台」。</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="hint-bar">
+    <span><b>提示：</b>单击段落选中裁剪窗口；Shift+点击扩展连续区间；「解锁·自由裁剪」后可拖拽手柄自定义区间。</span>
+    <span><b>对齐：</b>音乐片段轨道与动作序列轨道共用同一时间轴（0%~100% 对应裁剪起止点）。</span>
+  </div>
+
+  <script src="../js/common.js"></script>
+  <script>
+    const musicOptions = [
+      { name:'《启航》主题曲 · 126BPM', bpm:126, duration:222,
+        sections:[
+          {name:'前奏', start:0, end:18}, {name:'主歌1', start:18, end:42}, {name:'副歌1', start:42, end:66},
+          {name:'间奏', start:66, end:80}, {name:'主歌2', start:80, end:104}, {name:'副歌2', start:104, end:128},
+          {name:'尾奏', start:128, end:222},
+        ]},
+      { name:'开场鼓点 Beat · 98BPM', bpm:98, duration:118,
+        sections:[ {name:'前奏', start:0, end:20}, {name:'主段', start:20, end:96}, {name:'尾奏', start:96, end:118} ]},
+      { name:'节庆欢乐版 · 132BPM', bpm:132, duration:170,
+        sections:[
+          {name:'前奏', start:0, end:14}, {name:'主歌', start:14, end:46}, {name:'副歌1', start:46, end:70},
+          {name:'桥段', start:70, end:90}, {name:'副歌2', start:90, end:120}, {name:'尾奏', start:120, end:170},
+        ]},
+    ];
+    const musicSel = document.getElementById('musicSel');
+    const NO_MUSIC_VALUE = '__nomusic__';
+    musicSel.innerHTML = musicOptions.map((m,i)=>`<option value="${i}">${m.name}</option>`).join('')
+      + `<option value="${NO_MUSIC_VALUE}">不使用音乐，仅设置节拍参考（BPM）</option>`;
+
+    let musicIdx = 0;
+    // 默认锁定到第一个音乐段落（如"前奏"），而不是整首歌，
+    // 否则裁剪窗口默认等于全曲时长，动作片段（几秒钟）相对整首歌（几分钟）会挤成看不见的细线。
+    let trim = { start: musicOptions[0].sections[0].start, end: musicOptions[0].sections[0].end, locked: true };
+    let selRange = { i0: 0, i1: 0 };   // {i0,i1} 已锁定的连续段落区间
+    let lastClickedIdx = 0;            // 上一次单击选中的段落，用于 Shift+点击时计算连续区间
+    // 用三层叠加模拟真实音频波形：段落级强弱起伏(macro) + 乐句级律动(mid) + 瞬态峰值分布(transient)，
+    // 而不是纯随机噪声，看起来更接近真实音乐的振幅包络。
+    function generateWaveSeed(n) {
+      const phaseA = Math.random() * Math.PI * 2, phaseB = Math.random() * Math.PI * 2;
+      const arr = [];
+      for (let i = 0; i < n; i++) {
+        const t = i / n;
+        const macro = 0.5 + 0.5 * Math.sin(t * Math.PI * 3 + phaseA);
+        const mid = 0.5 + 0.5 * Math.sin(t * Math.PI * 15 + phaseB);
+        const transient = Math.pow(Math.random(), 1.6); // 大部分居中偏低，偶尔冒尖，更像真实瞬态
+        const amp = (0.22 + 0.5 * macro + 0.28 * mid) * (0.35 + 0.65 * transient);
+        arr.push(5 + amp * 40);
+      }
+      return arr;
+    }
+    let waveSeed = generateWaveSeed(70);
+    let noMusicMode = false;           // 不使用音乐，仅靠手动 BPM 做节拍参考
+    let manualBpm = 120;
+    function getBpm() { return noMusicMode ? manualBpm : musicOptions[musicIdx].bpm; }
+
+    function fmt(sec) { sec = Math.max(0, Math.round(sec)); return Math.floor(sec/60) + ':' + String(sec%60).padStart(2,'0'); }
+    function parseTime(str) { const parts = String(str).split(':'); const m = +parts[0]||0, s = +parts[1]||0; return m*60+s; }
+
+    // ---- 段落模板 chips：单击=直接选中该段落；Shift+点击=从上次选中的段落扩展为连续区间（类似文件列表多选） ----
+    function renderChips() {
+      const secs = musicOptions[musicIdx].sections;
+      document.getElementById('sectionChips').innerHTML = secs.map((s,i) => {
+        const inRange = selRange && i >= selRange.i0 && i <= selRange.i1;
+        return `<button type="button" class="sectionchip ${inRange?'in-range':''}" data-i="${i}">${s.name}</button>`;
+      }).join('');
+      document.querySelectorAll('.sectionchip').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          const i = +btn.getAttribute('data-i');
+          const secs2 = musicOptions[musicIdx].sections;
+          if (e.shiftKey) {
+            const i0 = Math.min(lastClickedIdx, i), i1 = Math.max(lastClickedIdx, i);
+            selRange = { i0, i1 };
+            trim.start = secs2[i0].start; trim.end = secs2[i1].end; trim.locked = true;
+            const label = i0 === i1 ? secs2[i0].name : `${secs2[i0].name} → ${secs2[i1].name}（连续 ${i1-i0+1} 段）`;
+            document.getElementById('selHint').textContent = '已锁定：' + label;
+          } else {
+            selRange = { i0: i, i1: i };
+            trim.start = secs2[i].start; trim.end = secs2[i].end; trim.locked = true;
+            lastClickedIdx = i;
+            document.getElementById('selHint').textContent = '已锁定：' + secs2[i].name + '（Shift+点击可扩展区间）';
+          }
+          syncAll(); renderChips();
+        });
+      });
+    }
+    document.getElementById('unlockBtn').addEventListener('click', () => {
+      trim.locked = false; selRange = null;
+      document.getElementById('selHint').textContent = '点击段落选中；Shift+点击扩展区间';
+      syncAll(); renderChips();
+    });
+
+    // 全曲选择器可折叠：已默认选好片段时收起，需要重新选择时再展开
+    document.getElementById('toggleOverviewBtn').addEventListener('click', () => {
+      const wrap = document.getElementById('overviewWrap');
+      const btn = document.getElementById('toggleOverviewBtn');
+      const collapsed = wrap.style.display !== 'none';
+      wrap.style.display = collapsed ? 'none' : '';
+      btn.textContent = collapsed ? '展开 ▼' : '收起 ▲';
+    });
+
+    // 不使用音乐：隐藏全曲选择器/段落模板，只保留手动 BPM 节拍参考 + 自由的开始/结束时间
+    function setNoMusicMode(on) {
+      noMusicMode = on;
+      document.getElementById('manualBpmField').style.display = on ? '' : 'none';
+      document.getElementById('fullSongOverviewBlock').style.display = on ? 'none' : '';
+      document.getElementById('segmentTemplateBlock').style.display = on ? 'none' : '';
+      document.getElementById('noMusicHint').style.display = on ? '' : 'none';
+      if (on) {
+        trim.locked = false; // 无音乐时没有段落模板可锁，直接用开始/结束时间自由编辑
+        if (trim.end - trim.start < 4) trim.end = trim.start + 20; // 避免窗口过窄
+      }
+    }
+    document.getElementById('manualBpmInput').addEventListener('change', e => {
+      manualBpm = Math.max(40, Math.min(240, +e.target.value || 120));
+      e.target.value = manualBpm;
+      syncAll();
+    });
+
+    function renderMusicMeta() {
+      const m = musicOptions[musicIdx];
+      document.getElementById('musicMeta').textContent = `BPM ${m.bpm} · 全长 ${fmt(m.duration)} · beat_grid 已生成`;
+    }
+    function renderMusicSections() {
+      const m = musicOptions[musicIdx];
+      document.getElementById('musicSections').innerHTML = m.sections.map(s =>
+        `<div style="width:${(s.end-s.start)/m.duration*100}%;">${s.name}</div>`).join('');
+    }
+    function renderWave() {
+      document.getElementById('musicWave').innerHTML = waveSeed.map(h => `<div class="wb" style="height:${h}px"></div>`).join('');
+    }
+    function renderZoomWave() {
+      const zoomWaveEl = document.getElementById('zoomWave');
+      if (noMusicMode) {
+        // 无音乐：没有真实波形可展示，画一条低矮的占位横条，只作为轨道底色
+        zoomWaveEl.innerHTML = Array.from({length:40}).map(() => `<div class="wb" style="height:6px; opacity:.25;"></div>`).join('');
+        return;
+      }
+      const m = musicOptions[musicIdx];
+      const total = waveSeed.length;
+      let i0 = Math.max(0, Math.min(total-1, Math.floor(trim.start/m.duration*total)));
+      let i1 = Math.max(i0+1, Math.min(total, Math.ceil(trim.end/m.duration*total)));
+      zoomWaveEl.innerHTML = waveSeed.slice(i0,i1).map(h => `<div class="wb" style="height:${h}px"></div>`).join('');
+    }
+    function renderZoomBeatTicks() {
+      const bpm = getBpm();
+      const windowDur = Math.max(trim.end - trim.start, 0.001);
+      const beatDur = 60 / bpm;
+      const firstIdx = Math.ceil(trim.start / beatDur);
+      let html = '', barNo = Math.floor(firstIdx / 4);
+      for (let i = firstIdx; i * beatDur <= trim.end; i++) {
+        const t = i * beatDur, pct = (t - trim.start) / windowDur * 100;
+        const isBar = i % 4 === 0;
+        html += `<div class="tick ${isBar?'bar':''}" style="left:${pct}%; height:${isBar?'100%':'42%'}"></div>`;
+        if (isBar) { barNo++; html += `<div class="barlabel" style="left:${pct}%">第${barNo}小节</div>`; }
+      }
+      document.getElementById('zoomBeatTicks').innerHTML = html;
+      document.getElementById('zoomTrackLabel').textContent = noMusicMode ? '节拍参考' : '音乐片段';
+      document.getElementById('zoomMeta').textContent = noMusicMode
+        ? `无音乐 · 手动 BPM ${bpm} · 时长 ${fmt(windowDur)}`
+        : `时长 ${fmt(windowDur)} · 与下方动作序列共用同一时间轴（0%~100%）`;
+    }
+
+    function niceStep(duration) {
+      const target = 7;
+      const raw = duration / target;
+      const steps = [1,2,5,10,15,20,30,60,90,120,180,300,600];
+      for (const s of steps) if (s >= raw) return s;
+      return steps[steps.length-1];
+    }
+    function renderTimeRuler() {
+      const windowDur = curDenom();
+      const step = niceStep(windowDur);
+      let html = '';
+      for (let t = 0; t <= windowDur + 0.001; t += step) {
+        const pct = t / windowDur * 100;
+        let posStyle;
+        if (pct < 2) posStyle = 'left:0; transform:none;';
+        else if (pct > 98) posStyle = `left:${pct}%; transform:translateX(-100%);`;
+        else posStyle = `left:${pct}%; transform:translateX(-50%);`;
+        html += `<span style="position:absolute; bottom:0; ${posStyle} font-size:10px; color:var(--text-faint); white-space:nowrap;">${fmt(t)}</span>`;
+      }
+      document.getElementById('timeRuler').innerHTML = html;
+    }
+    function renderGridOverlay() {
+      const denom = curDenom();
+      const step = niceStep(denom);
+      const overlay = document.getElementById('gridOverlay');
+      const wrap = document.getElementById('tracksWrap');
+      const actionLaneEl = document.getElementById('actionLane');
+      const zoomLaneEl = document.getElementById('zoomLane');
+      const wrapRect = wrap.getBoundingClientRect();
+      const topRect = zoomLaneEl.getBoundingClientRect();
+      const bottomRect = actionLaneEl.getBoundingClientRect();
+      // 标尺在最上方，网格线与播放头从音乐片段轨道顶部往下贯穿到动作序列轨道底部
+      const top = topRect.top - wrapRect.top;
+      const height = Math.max(0, bottomRect.bottom - topRect.top);
+      overlay.style.top = top + 'px';
+      overlay.style.height = height + 'px';
+      const phOverlay = document.getElementById('playheadOverlay');
+      phOverlay.style.top = top + 'px';
+      phOverlay.style.height = height + 'px';
+      let html = '', i = 0;
+      for (let t = 0; t <= denom + 0.001; t += step) {
+        const pct = t / denom * 100;
+        html += `<div class="gline ${i===0?'first':''}" style="left:${pct}%"></div>`;
+        i++;
+      }
+      overlay.innerHTML = html;
+      positionPlayheadOverlay();
+    }
+    function positionPlayheadOverlay() {
+      const wrap = document.getElementById('tracksWrap');
+      const overlay = document.getElementById('playheadOverlay');
+      const wrapRect = wrap.getBoundingClientRect();
+      const laneWidth = wrapRect.width - 96;
+      overlay.style.left = (96 + phPos / 100 * laneWidth) + 'px';
+    }
+
+    function renderTrim() {
+      const m = musicOptions[musicIdx];
+      const sp = trim.start / m.duration * 100, ep = trim.end / m.duration * 100;
+      document.getElementById('maskLeft').style.width = sp + '%';
+      document.getElementById('maskRight').style.width = (100 - ep) + '%';
+      document.getElementById('trimWindow').style.left = sp + '%';
+      document.getElementById('trimWindow').style.right = (100 - ep) + '%';
+      document.getElementById('handleStart').style.left = sp + '%';
+      document.getElementById('handleEnd').style.left = ep + '%';
+      document.getElementById('handleStart').classList.toggle('locked', trim.locked);
+      document.getElementById('handleEnd').classList.toggle('locked', trim.locked);
+      document.getElementById('trimTimeStart').style.left = sp + '%';
+      document.getElementById('trimTimeEnd').style.left = ep + '%';
+      document.getElementById('trimTimeStart').textContent = fmt(trim.start);
+      document.getElementById('trimTimeEnd').textContent = fmt(trim.end);
+      document.getElementById('zoomCaret').style.left = ((sp+ep)/2) + '%';
+    }
+
+    function syncAll() {
+      document.getElementById('startInput').value = fmt(trim.start);
+      document.getElementById('endInput').value = fmt(trim.end);
+      document.getElementById('startInput').disabled = trim.locked;
+      document.getElementById('endInput').disabled = trim.locked;
+      const note = document.getElementById('lockNote');
+      note.className = 'locknote' + (trim.locked ? ' on' : '');
+      note.textContent = trim.locked ? '● 已锁定为所选连续段落模板边界，点「解锁·自由裁剪」可自由拖拽' : '○ 自由裁剪模式，可拖拽音乐轨道两端手柄、直接输入时间，或点选段落模板';
+      renderTrim();
+      renderZoomWave();
+      renderZoomBeatTicks();
+      renderTimeRuler();
+      renderActionLane();
+      renderGridOverlay();
+      document.getElementById('windowDur').textContent = fmt(trim.end - trim.start) + `（${(trim.end-trim.start).toFixed(0)}s）`;
+    }
+
+    function rebuildMusicView() {
+      renderMusicMeta(); renderMusicSections(); renderWave(); renderTrim(); renderZoomWave(); renderZoomBeatTicks();
+    }
+
+    musicSel.addEventListener('change', () => {
+      if (musicSel.value === NO_MUSIC_VALUE) {
+        setNoMusicMode(true);
+        syncAll();
+        return;
+      }
+      setNoMusicMode(false);
+      musicIdx = +musicSel.value;
+      waveSeed = generateWaveSeed(70); // 换歌换一版波形，避免所有曲目长得一样
+      const firstSec = musicOptions[musicIdx].sections[0];
+      trim = { start: firstSec.start, end: firstSec.end, locked: true };
+      lastClickedIdx = 0; selRange = { i0: 0, i1: 0 };
+      document.getElementById('selHint').textContent = '已默认锁定第一个段落：' + firstSec.name + '（可重新点选或解锁自由裁剪）';
+      renderChips();
+      rebuildMusicView();
+      syncAll();
+    });
+    document.getElementById('startInput').addEventListener('change', e => {
+      const v = parseTime(e.target.value);
+      trim.start = Math.max(0, Math.min(v, trim.end - 2));
+      syncAll();
+    });
+    document.getElementById('endInput').addEventListener('change', e => {
+      const v = parseTime(e.target.value);
+      trim.end = Math.min(musicOptions[musicIdx].duration, Math.max(v, trim.start + 2));
+      syncAll();
+    });
+
+    // 拖拽裁剪手柄（自由模式）
+    function bindHandle(el, isStart) {
+      let dragging = false;
+      el.addEventListener('pointerdown', e => {
+        if (trim.locked) { // 直接拖拽手柄即自动解锁，不必先点「解锁·自由裁剪」
+          trim.locked = false; selRange = null;
+          document.getElementById('selHint').textContent = '点击段落选中；Shift+点击扩展区间';
+          renderChips();
+        }
+        dragging = true; el.setPointerCapture(e.pointerId);
+      });
+      el.addEventListener('pointermove', e => {
+        if (!dragging) return;
+        const laneEl = document.getElementById('musicLane');
+        const r = laneEl.getBoundingClientRect();
+        const pct = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+        const t = pct * musicOptions[musicIdx].duration;
+        if (isStart) trim.start = Math.max(0, Math.min(t, trim.end - 2));
+        else trim.end = Math.min(musicOptions[musicIdx].duration, Math.max(t, trim.start + 2));
+        syncAll();
+      });
+      el.addEventListener('pointerup', e => { dragging = false; try{el.releasePointerCapture(e.pointerId);}catch(_){} });
+    }
+    bindHandle(document.getElementById('handleStart'), true);
+    bindHandle(document.getElementById('handleEnd'), false);
+
+    // 选中区域本身也可整体左右拖动（保持时长不变，只平移起止点），不只是两端手柄各自缩放
+    function bindWindowDrag(el) {
+      let dragging = false, startX = 0, startTrimStart = 0, startTrimEnd = 0;
+      el.addEventListener('pointerdown', e => {
+        if (trim.locked) {
+          trim.locked = false; selRange = null;
+          document.getElementById('selHint').textContent = '点击段落选中；Shift+点击扩展区间';
+          renderChips();
+        }
+        dragging = true; el.setPointerCapture(e.pointerId);
+        startX = e.clientX; startTrimStart = trim.start; startTrimEnd = trim.end;
+        e.stopPropagation();
+      });
+      el.addEventListener('pointermove', e => {
+        if (!dragging) return;
+        const laneEl = document.getElementById('musicLane');
+        const r = laneEl.getBoundingClientRect();
+        const maxDur = musicOptions[musicIdx].duration;
+        const dt = (e.clientX - startX) / r.width * maxDur;
+        const dur = startTrimEnd - startTrimStart;
+        let ns = startTrimStart + dt, ne = startTrimEnd + dt;
+        if (ns < 0) { ns = 0; ne = dur; }
+        if (ne > maxDur) { ne = maxDur; ns = maxDur - dur; }
+        trim.start = ns; trim.end = ne;
+        syncAll();
+      });
+      el.addEventListener('pointerup', e => { dragging = false; try{el.releasePointerCapture(e.pointerId);}catch(_){} });
+    }
+    bindWindowDrag(document.getElementById('trimWindow'));
+
+    // action_type 分类：每个原子动作归到一个类别，供筛选用
+    const poolItems = [
+      { name:'挥手致意', cat:'上肢' },
+      { name:'转身鞠躬', cat:'全身' },
+      { name:'双臂展开', cat:'上肢' },
+      { name:'点头致意', cat:'头部' },
+      { name:'原地踏步', cat:'下肢' },
+      { name:'环顾四周', cat:'头部' },
+    ];
+    const pool = poolItems.map(p => p.name);
+    // 一个动作对应一个固定颜色，池子里的色块和时间轴上的片段块共用同一套映射
+    const actionPalette = ['#2dd6c4','#f5a623','#9a7bff','#ff6b9d','#3ddc84','#5b9bff'];
+    const actionColors = {};
+    pool.forEach((p,i) => { actionColors[p] = actionPalette[i % actionPalette.length]; });
+    function colorForAction(name) { return actionColors[name] || '#8fa3bd'; }
+
+    const poolCats = ['全部', ...new Set(poolItems.map(p => p.cat))];
+    let poolCatActive = '全部';
+    function renderPoolCatFilter() {
+      document.getElementById('poolCatFilter').innerHTML = poolCats.map(c =>
+        `<button type="button" class="sectionchip ${c===poolCatActive?'in-range':''}" data-c="${c}">${c}</button>`).join('');
+      document.querySelectorAll('#poolCatFilter .sectionchip').forEach(btn => {
+        btn.addEventListener('click', () => { poolCatActive = btn.getAttribute('data-c'); renderPoolCatFilter(); renderActionPool(); });
+      });
+    }
+    function renderActionPool() {
+      const kw = document.getElementById('poolSearch').value.trim().toLowerCase();
+      const filtered = poolItems.filter(p =>
+        (poolCatActive === '全部' || p.cat === poolCatActive) &&
+        (!kw || p.name.toLowerCase().includes(kw)));
+      document.getElementById('poolEmptyNote').style.display = filtered.length ? 'none' : 'block';
+      document.getElementById('actionPool').innerHTML = filtered.map(p => `
+        <div class="chip"><span style="display:flex; align-items:center; gap:8px;">
+          <i style="width:10px;height:10px;border-radius:50%;background:${colorForAction(p.name)};flex-shrink:0;"></i>${p.name}
+          <span class="badge" style="font-size:9.5px; padding:1px 6px;">${p.cat}</span>
+        </span><div class="chipbtns">
+          <button class="btn small ghost" title="单独预览" onclick="previewAtomic('${p.name}')">▶</button>
+          <button class="btn small ghost" onclick="addAction('${p.name}')">+ 加入序列</button>
+        </div></div>`).join('');
+    }
+    document.getElementById('poolSearch').addEventListener('input', renderActionPool);
+    renderPoolCatFilter();
+    renderActionPool();
+
+    // 序列信息面板可收起，给原子动作库更多展示空间；收起时标题旁保留序列名称
+    document.getElementById('toggleSeqInfoBtn').addEventListener('click', () => {
+      const body = document.getElementById('seqInfoBody');
+      const btn = document.getElementById('toggleSeqInfoBtn');
+      const nameTag = document.getElementById('seqInfoCollapsedName');
+      const collapsed = body.style.display !== 'none';
+      body.style.display = collapsed ? 'none' : '';
+      btn.textContent = collapsed ? '展开 ▼' : '收起 ▲';
+      nameTag.style.display = collapsed ? '' : 'none';
+      nameTag.textContent = collapsed ? ' · ' + document.getElementById('seqName').value : '';
+      document.getElementById('actionPool').style.maxHeight = collapsed ? '560px' : '200px';
+    });
+
+    // 状态面板可收起，收起时标题旁保留当前 status 值
+    document.getElementById('toggleStatusBtn').addEventListener('click', () => {
+      const body = document.getElementById('statusBody');
+      const btn = document.getElementById('toggleStatusBtn');
+      const tag = document.getElementById('statusCollapsedTag');
+      const collapsed = body.style.display !== 'none';
+      body.style.display = collapsed ? 'none' : '';
+      btn.textContent = collapsed ? '展开 ▼' : '收起 ▲';
+      tag.style.display = collapsed ? '' : 'none';
+      tag.textContent = collapsed ? ' · ' + document.getElementById('statusVal').textContent : '';
+    });
+
+    let atomicStop = null, atomicPlaying = true;
+    function previewAtomic(name) {
+      document.getElementById('atomicTabBtn').style.display = '';
+      document.getElementById('atomicTabBtn').textContent = '原子动作';
+      switchPreviewTab('atomic');
+      document.getElementById('atomicTransport').style.display = 'flex';
+      document.getElementById('atomicLabel').textContent = `原子动作：${name}`;
+      if (atomicStop) atomicStop();
+      atomicPlaying = true;
+      document.getElementById('atomicPlayBtn').textContent = '暂停';
+      atomicStop = startSkeletonPreview(document.getElementById('atomicSkelCanvas'), { color: '#f5a623' });
+      toast('已在「原子动作」标签中预览：'+name+'，切到「编排预览」可看整体序列');
+    }
+    document.getElementById('atomicPlayBtn').addEventListener('click', function () {
+      atomicPlaying = !atomicPlaying;
+      this.textContent = atomicPlaying ? '暂停' : '播放';
+      if (atomicPlaying) {
+        atomicStop = startSkeletonPreview(document.getElementById('atomicSkelCanvas'), { color: '#f5a623' });
+      } else if (atomicStop) {
+        atomicStop(); atomicStop = null;
+      }
+    });
+
+    // seq：每个动作片段为 {name, start, dur}（单位秒），支持拖拽移动 start、拖拽右缘调整 dur
+    let seq = [];
+    let humanSimStop = null; // 提前声明：renderActionLane→resetHumanSim→clearSimTabContent 会在页面加载早期就用到它
+    const lane = document.getElementById('actionLane');
+
+    function curDenom() { return Math.max(trim.end - trim.start, 0.1); }
+    function spanEnd() { return seq.reduce((m,b) => Math.max(m, b.start + b.dur), 0); }
+
+    function positionBlock(div, b) {
+      const denom = curDenom();
+      div.style.left = (b.start/denom*100) + '%';
+      div.style.width = Math.max(1.2, b.dur/denom*100 - 0.6) + '%';
+    }
+
+    let snapEnabled = true;
+    let selectedIdxs = new Set();
+    let blockDivs = [];
+
+    // ---- 撤销/重做：改动前把 seq 快照推入 undoStack，撤销时弹出恢复，重做则反向操作 ----
+    let undoStack = [], redoStack = [];
+    function snapshotSeq() { return JSON.parse(JSON.stringify(seq)); }
+    function pushUndo(prevSnapshot) {
+      undoStack.push(prevSnapshot);
+      if (undoStack.length > 50) undoStack.shift();
+      redoStack = [];
+      updateUndoRedoBtns();
+    }
+    function updateUndoRedoBtns() {
+      document.getElementById('undoBtn').disabled = undoStack.length === 0;
+      document.getElementById('redoBtn').disabled = redoStack.length === 0;
+    }
+    function doUndo() {
+      if (!undoStack.length) return;
+      redoStack.push(snapshotSeq());
+      seq = undoStack.pop();
+      selectedIdxs = new Set();
+      renderActionLane();
+      toast('已撤销');
+      updateUndoRedoBtns();
+    }
+    function doRedo() {
+      if (!redoStack.length) return;
+      undoStack.push(snapshotSeq());
+      seq = redoStack.pop();
+      selectedIdxs = new Set();
+      renderActionLane();
+      toast('已重做');
+      updateUndoRedoBtns();
+    }
+    document.getElementById('undoBtn').addEventListener('click', doUndo);
+    document.getElementById('redoBtn').addEventListener('click', doRedo);
+    document.addEventListener('keydown', e => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z') return;
+      e.preventDefault();
+      if (e.shiftKey) doRedo(); else doUndo();
+    });
+
+    function attachBlockEvents(div, i) {
+      let mode = null, startX = 0, moved = false;
+      let groupIdxs = [];
+      let startPos = {};          // 组内每个成员的原始 {start, dur}（移动/拉伸都用得到）
+      let moveLeftBound = 0, moveRightBound = 0;
+      let resizeRightBoundOf = {}; // 拉伸模式下，组内每个成员各自的右侧边界
+      let dragSnapshot = null;    // 本次拖拽开始前的 seq 快照，只有真的产生了移动才推入 undoStack
+
+      div.addEventListener('pointerdown', e => {
+        mode = e.target.classList.contains('reshandle') ? 'resize' : 'move';
+        startX = e.clientX; moved = false;
+        dragSnapshot = snapshotSeq();
+        // 已多选且当前块在选中集合里 → 整组一起动；否则只动这一块
+        groupIdxs = (selectedIdxs.has(i) && selectedIdxs.size > 1) ? [...selectedIdxs] : [i];
+        groupIdxs.forEach(idx => { startPos[idx] = { start: seq[idx].start, dur: seq[idx].dur }; });
+
+        if (mode === 'move') {
+          // 片段互斥：整组的左右边界取自组外最近的邻居，禁止与其它（非组内）片段重叠
+          const groupMinStart = Math.min(...groupIdxs.map(idx => seq[idx].start));
+          const groupMaxEnd = Math.max(...groupIdxs.map(idx => seq[idx].start + seq[idx].dur));
+          moveLeftBound = 0; moveRightBound = curDenom();
+          seq.forEach((b, j) => {
+            if (groupIdxs.includes(j)) return;
+            if (b.start + b.dur <= groupMinStart + 0.001) moveLeftBound = Math.max(moveLeftBound, b.start + b.dur);
+            if (b.start >= groupMaxEnd - 0.001) moveRightBound = Math.min(moveRightBound, b.start);
+          });
+        } else {
+          // 拉伸：组内每个成员各自相对自己右侧最近的（非组内）邻居计算能拉多长
+          resizeRightBoundOf = {};
+          groupIdxs.forEach(idx => {
+            const s = seq[idx].start, d = seq[idx].dur;
+            let rb = curDenom();
+            seq.forEach((b, j) => {
+              if (groupIdxs.includes(j)) return;
+              if (b.start >= s + d - 0.001) rb = Math.min(rb, b.start);
+            });
+            resizeRightBoundOf[idx] = rb;
+          });
+        }
+        div.classList.add('dragging');
+        div.setPointerCapture(e.pointerId);
+        e.stopPropagation();
+      });
+
+      div.addEventListener('pointermove', e => {
+        if (!mode) return;
+        if (Math.abs(e.clientX - startX) > 3) moved = true;
+        const denom = curDenom();
+        const rect = lane.getBoundingClientRect();
+        const deltaSec = (e.clientX - startX) / rect.width * denom;
+        const snapSec = snapEnabled ? 8 / rect.width * denom : 0; // 接近相邻片段边界时吸附贴合（零间隙）
+
+        if (mode === 'move') {
+          const groupMinStart = Math.min(...groupIdxs.map(idx => startPos[idx].start));
+          const groupMaxEnd = Math.max(...groupIdxs.map(idx => startPos[idx].start + startPos[idx].dur));
+          let d = deltaSec;
+          d = Math.max(moveLeftBound - groupMinStart, Math.min(d, moveRightBound - groupMaxEnd));
+          if (Math.abs((groupMinStart + d) - moveLeftBound) < snapSec) d = moveLeftBound - groupMinStart;
+          else if (Math.abs((groupMaxEnd + d) - moveRightBound) < snapSec) d = moveRightBound - groupMaxEnd;
+          groupIdxs.forEach(idx => {
+            seq[idx].start = startPos[idx].start + d;
+            positionBlock(blockDivs[idx], seq[idx]);
+          });
+        } else {
+          // 组内所有成员共享同一个拉伸量，受限于各自最紧的右侧邻居
+          let d = deltaSec;
+          groupIdxs.forEach(idx => {
+            const maxD = resizeRightBoundOf[idx] - startPos[idx].start - startPos[idx].dur;
+            d = Math.min(d, maxD);
+          });
+          const minDur = Math.min(...groupIdxs.map(idx => startPos[idx].dur));
+          d = Math.max(d, 0.5 - minDur);
+          groupIdxs.forEach(idx => {
+            let nd = Math.max(0.5, startPos[idx].dur + d);
+            if (Math.abs((startPos[idx].start + nd) - resizeRightBoundOf[idx]) < snapSec) nd = resizeRightBoundOf[idx] - startPos[idx].start;
+            seq[idx].dur = nd;
+            positionBlock(blockDivs[idx], seq[idx]);
+          });
+        }
+        updateStatsOnly();
+      });
+
+      div.addEventListener('pointerup', e => {
+        mode = null; div.classList.remove('dragging');
+        try { div.releasePointerCapture(e.pointerId); } catch(_) {}
+        if (moved) pushUndo(dragSnapshot);
+        if (!moved) {
+          if (e.shiftKey || e.ctrlKey || e.metaKey) {
+            if (selectedIdxs.has(i)) selectedIdxs.delete(i); else selectedIdxs.add(i);
+          } else {
+            selectedIdxs = new Set([i]);
+          }
+          renderActionLane();
+        }
+      });
+    }
+
+    function renderActionLane() {
+      lane.querySelectorAll('.track-block').forEach(e => e.remove());
+      blockDivs = [];
+      seq.forEach((b, i) => {
+        const div = document.createElement('div');
+        div.className = 'track-block' + (selectedIdxs.has(i) ? ' selected' : '');
+        const c = colorForAction(b.name);
+        div.style.borderColor = c;
+        div.style.color = c;
+        div.style.background = c + '26';
+        positionBlock(div, b);
+        div.innerHTML = `<span class="blocklabel">${b.name}</span><span class="reshandle" title="拖拽调整时长"></span>`;
+        blockDivs[i] = div;
+        lane.appendChild(div);
+        attachBlockEvents(div, i);
+      });
+      updateStatsOnly();
+      resetHumanSim();
+    }
+
+    function updateStatsOnly() {
+      const windowDur = curDenom();
+      const usedDur = seq.reduce((s,b) => s + b.dur, 0);
+      const end = spanEnd();
+      document.getElementById('segCount').textContent = seq.length;
+      document.getElementById('totalDur').textContent = usedDur.toFixed(1)+'s';
+      document.getElementById('timeLbl').textContent = '0:00/' + fmt(usedDur);
+      const warn = document.getElementById('overflowWarn');
+      if (end > windowDur + 0.05) {
+        warn.style.display = 'block';
+        warn.textContent = `⚠ 动作序列末端 ${end.toFixed(1)}s 已超出裁剪窗口 ${windowDur.toFixed(1)}s，超出部分显示会被裁切，可拖拽调整位置/时长或扩大裁剪区间`;
+      } else warn.style.display = 'none';
+    }
+
+    function addAction(name){
+      pushUndo(snapshotSeq());
+      seq.push({ name, start: spanEnd(), dur: 3.2 }); renderActionLane(); toast('已加入：'+name+'（可拖拽移动，拖右缘调整时长）');
+    }
+    function clearSeq(){
+      if (seq.length) pushUndo(snapshotSeq());
+      seq = []; selectedIdxs = new Set(); renderActionLane();
+      document.getElementById('previewBadge').textContent='未预览'; document.getElementById('previewBadge').className='badge';
+      document.getElementById('statusVal').textContent='草稿';
+    }
+
+    // ---- 工具条：磁吸开关 / 删除选中片段 / 播放头归零 ----
+    const snapToggleBtn = document.getElementById('snapToggleBtn');
+    snapToggleBtn.classList.add('active');
+    snapToggleBtn.addEventListener('click', () => {
+      snapEnabled = !snapEnabled;
+      snapToggleBtn.classList.toggle('active', snapEnabled);
+      toast('磁吸对齐已' + (snapEnabled ? '开启' : '关闭'));
+    });
+    document.getElementById('deleteSelBtn').addEventListener('click', () => {
+      if (selectedIdxs.size === 0) { toast('请先在轨道上点选一个或多个片段（Shift/Ctrl+点选可多选）'); return; }
+      pushUndo(snapshotSeq());
+      const names = [...selectedIdxs].sort((a,b)=>a-b).map(idx => seq[idx].name);
+      [...selectedIdxs].sort((a,b)=>b-a).forEach(idx => seq.splice(idx, 1)); // 从大到小删，避免索引错位
+      selectedIdxs = new Set();
+      renderActionLane();
+      toast('已删除：' + names.join('、'));
+    });
+    document.getElementById('gotoStartBtn').addEventListener('click', () => {
+      stopPlayback();
+      phPos = 0; reachedEnd = false; positionPlayheadOverlay();
+      document.getElementById('scrub').value = 0;
+      updatePlayheadTimeLabel();
+    });
+
+    // ---- 播放头：支持在动作轨道空白处 / 标尺 / 播放头三角手柄上按住拖动来回拖动（参照剪辑软件） ----
+    function seekToClientX(clientX) {
+      const wrap = document.getElementById('tracksWrap');
+      const wrapRect = wrap.getBoundingClientRect();
+      const laneWidth = wrapRect.width - 96;
+      const pct = Math.max(0, Math.min(100, (clientX - wrapRect.left - 96) / laneWidth * 100));
+      phPos = pct;
+      reachedEnd = false; // 手动拖到哪就是哪，不是"播放到头"的状态
+      positionPlayheadOverlay();
+      document.getElementById('scrub').value = phPos;
+      updatePlayheadTimeLabel();
+    }
+    function bindScrubDrag(el, autoplayOnDown) {
+      let dragging = false;
+      el.addEventListener('pointerdown', e => {
+        dragging = true; el.setPointerCapture(e.pointerId);
+        stopPlayback();
+        seekToClientX(e.clientX);
+        if (autoplayOnDown) startPlayback();
+        e.stopPropagation();
+      });
+      el.addEventListener('pointermove', e => { if (dragging) seekToClientX(e.clientX); });
+      el.addEventListener('pointerup', e => { dragging = false; try{el.releasePointerCapture(e.pointerId);}catch(_){} });
+    }
+    bindScrubDrag(lane, true);            // 动作轨道空白处：拖动即跳转并播放
+    bindScrubDrag(document.getElementById('timeRuler'), false);      // 标尺：拖动只定位不自动播放
+    bindScrubDrag(document.getElementById('playheadHandle'), false); // 播放头三角手柄：抓取拖动
+
+    let playing = false, phPos = 0, phTimer, reachedEnd = false;
+
+    renderChips();
+    rebuildMusicView();
+    syncAll();
+    renderActionLane();
+
+    startSkeletonPreview(document.getElementById('skelCanvas'), {color:'#2dd6c4'});
+
+    function updatePlayheadTimeLabel() {
+      const t = phPos / 100 * curDenom();
+      document.getElementById('playheadTC').textContent = fmt(t);
+    }
+    function startPlayback() {
+      playing = true;
+      reachedEnd = false;
+      document.getElementById('playBtn').textContent = '暂停';
+      clearInterval(phTimer);
+      const denom = curDenom();
+      const stopPct = Math.min(spanEnd(), denom) / denom * 100;
+      phTimer = setInterval(() => {
+        phPos += 0.6;
+        if (phPos >= stopPct) {
+          phPos = stopPct;
+          reachedEnd = true;
+          positionPlayheadOverlay();
+          document.getElementById('scrub').value = phPos;
+          updatePlayheadTimeLabel();
+          stopPlayback();
+          return;
+        }
+        positionPlayheadOverlay();
+        document.getElementById('scrub').value = phPos;
+        updatePlayheadTimeLabel();
+      }, 60);
+    }
+    function stopPlayback() {
+      playing = false;
+      document.getElementById('playBtn').textContent = '播放';
+      clearInterval(phTimer);
+    }
+    document.getElementById('playBtn').addEventListener('click', () => {
+      if (playing) { stopPlayback(); return; }
+      // 只有真正"播放到头"停下来的情况才从头重来；用户手动拖到哪，播放就从哪开始
+      if (reachedEnd) { phPos = 0; reachedEnd = false; positionPlayheadOverlay(); document.getElementById('scrub').value = 0; updatePlayheadTimeLabel(); }
+      startPlayback();
+    });
+    document.getElementById('scrub').addEventListener('input', e => {
+      phPos = +e.target.value; reachedEnd = false; positionPlayheadOverlay(); updatePlayheadTimeLabel();
+    });
+    updatePlayheadTimeLabel();
+
+    function playSequenceFromStart() {
+      if (!seq.length) { toast('请先加入至少一个动作片段'); return; }
+      phPos = 0;
+      reachedEnd = false;
+      positionPlayheadOverlay();
+      document.getElementById('scrub').value = 0;
+      updatePlayheadTimeLabel();
+      startPlayback();
+      document.getElementById('statusVal').textContent = '预览中';
+      toast('正在播放拼接序列');
+    }
+
+    // ①编排动作序列 ②人体动作仿真 ③提交转化生成机器人动作序列
+    function updateHStageStrip(state) {
+      const chips = ['hStripStage1','hStripStage2','hStripStage3'].map(id => document.getElementById(id));
+      chips.forEach(c => c.className = 'stagechip');
+      if (state === 'editing') chips[0].classList.add('current');
+      else if (state === 'simulated') { chips[0].classList.add('done'); chips[1].classList.add('done'); chips[2].classList.add('current'); }
+      else if (state === 'submitted') chips.forEach(c => c.classList.add('done'));
+    }
+    updateHStageStrip('editing');
+
+    // Motion Preview 用浏览器标签页的方式呈现：「①编排」「②仿真」两个标签从一开始就都在，
+    // 点标签切换查看（不看就切到另一个标签，不是关掉整块）；仿真标签在没跑过仿真时是黑屏+提示。
+    function switchPreviewTab(tab) {
+      document.getElementById('editTabPage').style.display = tab === 'edit' ? 'flex' : 'none';
+      document.getElementById('simTabPage').style.display = tab === 'sim' ? 'flex' : 'none';
+      document.getElementById('atomicTabPage').style.display = tab === 'atomic' ? 'flex' : 'none';
+      document.getElementById('atomicTransport').style.display = tab === 'atomic' ? 'flex' : 'none';
+      if (tab !== 'atomic') {
+        document.getElementById('atomicTabBtn').style.display = 'none';
+        if (atomicStop) { atomicStop(); atomicStop = null; }
+      }
+      document.querySelectorAll('#previewTabs .previewtab').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-tab') === tab);
+      });
+    }
+    document.querySelectorAll('#previewTabs .previewtab').forEach(btn => {
+      btn.addEventListener('click', () => switchPreviewTab(btn.getAttribute('data-tab')));
+    });
+    function clearSimTabContent() {
+      document.getElementById('simWindowCanvas').style.display = 'none';
+      document.getElementById('simWindowLabel').style.display = 'none';
+      document.getElementById('simTabEmpty').style.display = 'flex';
+      document.getElementById('simTabEmpty').textContent = '尚未仿真 · 点击右侧「② 人体动作仿真」开始';
+      if (humanSimStop) { humanSimStop(); humanSimStop = null; }
+    }
+    function saveHumanDraft() {
+      if (!seq.length) { toast('序列为空，无法保存'); return; }
+      toast('已保存编排草稿');
+    }
+    function resetHumanSim() {
+      document.getElementById('humanSimPanel').style.opacity = seq.length ? '1' : '.5';
+      document.getElementById('startHumanSimBtn').disabled = !seq.length;
+      document.getElementById('startHumanSimBtn').title = seq.length ? '' : '请先在左侧编排至少一个动作';
+      document.getElementById('humanSimBadge').textContent = '待仿真';
+      document.getElementById('humanSimBadge').className = 'badge';
+      document.getElementById('humanSimResultWrap').style.display = 'none';
+      document.getElementById('submitConvertBtn').disabled = true;
+      updateHStageStrip('editing');
+      clearSimTabContent();
+      switchPreviewTab('edit');
+    }
+
+    // ② 人体动作仿真：基于关键骨骼点做物理可行性验证（关节负荷/速度是否在合理范围内），结果在「仿真」标签页里打开
+    document.getElementById('startHumanSimBtn').addEventListener('click', () => {
+      document.getElementById('startHumanSimBtn').disabled = true;
+      document.getElementById('humanSimBadge').textContent = '仿真中';
+      document.getElementById('humanSimBadge').className = 'badge warn';
+      document.getElementById('simTabEmpty').textContent = '仿真中…';
+      switchPreviewTab('sim');
+      toast('正在进行人体动作仿真 →');
+      setTimeout(() => {
+        document.getElementById('humanSimBadge').textContent = '仿真通过';
+        document.getElementById('humanSimBadge').className = 'badge ok';
+        document.getElementById('humanSimResultVal').textContent = '通过';
+        document.getElementById('humanSimLoadVal').textContent = '68% 额定值';
+        document.getElementById('humanSimResultWrap').style.display = '';
+        document.getElementById('submitConvertBtn').disabled = false;
+        document.getElementById('simTabEmpty').style.display = 'none';
+        document.getElementById('simWindowCanvas').style.display = '';
+        document.getElementById('simWindowLabel').style.display = '';
+        if (humanSimStop) humanSimStop();
+        humanSimStop = startSkeletonPreview(document.getElementById('simWindowCanvas'), { color: '#3ddc84', grid: true });
+        updateHStageStrip('simulated');
+        toast('人体动作仿真完成：关节负荷峰值 68% 额定值，判定通过');
+      }, 900);
+    });
+
+    function submitConvert() {
+      if (!seq.length) { toast('序列为空，无法提交'); return; }
+      updateHStageStrip('submitted');
+      toast('已提交转化生成机器人动作，正在跳转 →');
+      setTimeout(() => { window.location.href = '04-robot-sequence-workbench.html?from=human'; }, 700);
+    }
+  </script>
+</body>
+</html>

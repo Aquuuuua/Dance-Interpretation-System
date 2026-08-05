@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>素材库管理 · 机器人赛会演艺</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/common.css">
+<style>
+  .toolrow { display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; gap:10px; flex-wrap:wrap;}
+  .search { max-width:260px; background:var(--panel); border:1px solid var(--border); color:var(--text); border-radius:10px; padding:9px 12px; font-size:13px;}
+  .cardgrid.tight { grid-template-columns: repeat(auto-fill, minmax(210px,1fr)); }
+  .waverow { display:flex; align-items:center; gap:2px; height:34px; }
+  .wavebar { width:3px; background:var(--accent); opacity:.55; border-radius:2px; }
+  .musiccard { display:flex; align-items:center; gap:16px; padding:14px 16px; }
+  .musiccard .info { flex:1; min-width:0; }
+  .musiccard .name { font-weight:700; font-size:14px; margin-bottom:2px;}
+  .musiccard .meta { font-size:11.5px; color:var(--text-faint); }
+  .markers { display:flex; gap:6px; margin-top:8px; flex-wrap:wrap;}
+  .marker { font-size:10.5px; padding:3px 8px; border-radius:999px; background:var(--accent-soft); color:var(--accent-strong); font-weight:700;}
+  .uploadbox { border:1.5px dashed var(--border); border-radius:14px; padding:22px; text-align:center; color:var(--text-faint); font-size:12.5px; margin-bottom:18px; background:var(--panel-2);}
+</style>
+</head>
+<body class="theme-light">
+
+  <div class="topbar">
+    <div class="brandblock">
+      <span class="eyebrow">后台管理平台 / 数据采集与素材上传人员</span>
+      <h1 class="pagetitle">素材库管理<small>人体原子动作库 · 机器人原子动作库 · 音乐库</small></h1>
+    </div>
+    <div class="topnav">
+      <a class="navlink" href="../index.html">← 返回总览</a>
+      <a class="navlink" href="01-system-admin.html">系统管理台</a>
+      <a class="navlink" href="03-human-sequence-editor.html">人体动作序列工作台 →</a>
+    </div>
+  </div>
+
+  <div class="layout single">
+    <div class="panel">
+      <div class="tabs" data-tabs="material">
+        <button class="tab active" data-tab-target="human">人体原子动作库</button>
+        <button class="tab" data-tab-target="robot">机器人原子动作库</button>
+        <button class="tab" data-tab-target="music">音乐库</button>
+      </div>
+
+      <!-- 人体原子动作库 -->
+      <div class="tabpanel active" data-tabpanel-scope="material" data-tabpanel="human">
+        <div class="toolrow">
+          <input class="search" type="text" placeholder="搜索动作名称 / 分类">
+          <button class="pill-btn primary" onclick="document.getElementById('humanUpload').style.display='block'; toast('已展开上传区')">+ 录入人体原子动作</button>
+        </div>
+        <div id="humanUpload" class="uploadbox" style="display:none;">
+          拖入动捕 BVH/FBX 文件，或选择 “视频姿态估计转换 / 人工关键帧录入” 方式 · <b style="color:var(--accent-strong)">data_source</b> 三种来源均支持
+        </div>
+        <div class="cardgrid tight" id="humanGrid"></div>
+        <p class="panel-note">skeleton_data_url 为参与剪辑/预览/重定向运算的主数据；reference_video_url 仅当来源为视频转换时保留，供回看不参与计算。本库不依赖其他表，被多个人动作序列引用（一对多）。</p>
+      </div>
+
+      <!-- 机器人原子动作库 -->
+      <div class="tabpanel" data-tabpanel-scope="material" data-tabpanel="robot">
+        <div class="toolrow">
+          <input class="search" type="text" placeholder="搜索动作名称 / 机型">
+          <button class="pill-btn primary" onclick="toast('打开「工程师调试录入」表单（演示）')">+ 录入机器人原子动作</button>
+        </div>
+        <div class="cardgrid tight" id="robotGrid"></div>
+        <p class="panel-note">source_type 区分「人机动作对照转化」与「工程师直接调试录入」两种产生方式；robot_model 当前固定为宇树 G1，字段预留未来多机型扩展。</p>
+      </div>
+
+      <!-- 音乐库 -->
+      <div class="tabpanel" data-tabpanel-scope="material" data-tabpanel="music">
+        <div class="toolrow">
+          <input class="search" type="text" placeholder="搜索曲目名称">
+          <button class="pill-btn primary" onclick="startMusicUploadDemo()">+ 上传音乐</button>
+        </div>
+        <div id="musicUploadStatus"></div>
+        <div id="musicList" style="display:flex; flex-direction:column; gap:12px;"></div>
+        <p class="panel-note">上传时自动触发 AI 节拍/段落解析，生成 beat_grid_url（节拍时间戳序列）与 section_markers（前奏/主歌/副歌/间奏等区间），只需解析一次，供后续所有引用该曲目的剪辑环节复用「吸附到节拍点」。</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="hint-bar"><span><b>提示：</b>卡片默认展示 Canvas2D 骨架动画演示，实际数据以后端存储的 BVH/FBX/JSON 关键帧为准。</span></div>
+
+  <script src="../js/common.js"></script>
+  <script>
+    const humanActions = [
+      {name:'挥手致意', type:'按风格 · 互动', src:'动捕设备采集', creator:'李采集', status:'启用'},
+      {name:'转身鞠躬', type:'按动作范围 · 全身', src:'视频姿态估计转换', creator:'李采集', status:'启用'},
+      {name:'原地踏步', type:'按是否位移 · 无位移', src:'人工关键帧录入', creator:'周采集', status:'启用'},
+      {name:'侧向平移步', type:'按是否位移 · 有位移', src:'动捕设备采集', creator:'李采集', status:'禁用'},
+      {name:'双臂展开', type:'按动作范围 · 上肢', src:'视频姿态估计转换', creator:'周采集', status:'启用'},
+      {name:'队形交叉步', type:'按是否位移 · 有位移', src:'动捕设备采集', creator:'李采集', status:'启用'},
+    ];
+    document.getElementById('humanGrid').innerHTML = humanActions.map((a,i) => `
+      <div class="card">
+        <div class="thumb"><span class="tag badge accent">SKEL</span><canvas class="skel-c" data-i="${i}" style="width:100%;height:100%;"></canvas></div>
+        <div class="body">
+          <div class="name">${a.name}</div>
+          <div class="meta">${a.type}<br>来源：${a.src}<br>创建人：${a.creator}</div>
+          <div class="actions">
+            <span class="badge ${a.status==='启用'?'ok':''}">${a.status}</span>
+            <button class="btn small ghost" style="margin-left:auto" onclick="toast('打开「${a.name}」详情')">详情</button>
+          </div>
+        </div>
+      </div>`).join('');
+    document.querySelectorAll('.skel-c').forEach(c => startSkeletonPreview(c, {color:'#0f9c8e'}));
+
+    const robotActions = [
+      {name:'G1_挥手致意', src:'人机动作对照转化', from:'挥手致意', model:'宇树 G1', status:'启用'},
+      {name:'G1_单腿平衡', src:'工程师直接调试录入', from:'—', model:'宇树 G1', status:'启用'},
+      {name:'G1_原地旋转360°', src:'工程师直接调试录入', from:'—', model:'宇树 G1', status:'启用'},
+      {name:'G1_队形交叉步', src:'人机动作对照转化', from:'队形交叉步', model:'宇树 G1', status:'待验证'},
+    ];
+    document.getElementById('robotGrid').innerHTML = robotActions.map(a => `
+      <div class="card">
+        <div class="thumb"><span class="tag badge accent">G1</span><div style="font-size:34px;">🤖</div></div>
+        <div class="body">
+          <div class="name">${a.name}</div>
+          <div class="meta">来源：${a.src}${a.from!=='—'?`<br>对照人体动作：${a.from}`:''}<br>机型：${a.model}</div>
+          <div class="actions">
+            <span class="badge ${a.status==='启用'?'ok':'warn'}">${a.status}</span>
+            <button class="btn small ghost" style="margin-left:auto" onclick="toast('打开「${a.name}」关节参数')">关节参数</button>
+          </div>
+        </div>
+      </div>`).join('');
+
+    const musics = [
+      {name:'《启航》主题曲', bpm:126, dur:'3:42', tags:['前奏','主歌1','副歌1','间奏','主歌2','副歌2','尾奏']},
+      {name:'开场鼓点 Beat', bpm:98, dur:'1:58', tags:['前奏','主段','尾奏']},
+      {name:'节庆欢乐版', bpm:132, dur:'2:50', tags:['前奏','主歌','副歌','桥段','副歌','尾奏']},
+    ];
+    function renderMusicList() {
+      document.getElementById('musicList').innerHTML = musics.map(m => `
+        <div class="card musiccard">
+          <div class="waverow">${Array.from({length:38}).map(()=>`<div class="wavebar" style="height:${8+Math.random()*26}px"></div>`).join('')}</div>
+          <div class="info">
+            <div class="name">${m.name}</div>
+            <div class="meta">BPM ${m.bpm} · 时长 ${m.dur} · beat_grid_url 已生成</div>
+            <div class="markers">${m.tags.map(t=>`<span class="marker">${t}</span>`).join('')}</div>
+          </div>
+          <button class="btn small ghost" onclick="toast('播放「${m.name}」预览（演示）')">▶ 试听</button>
+        </div>`).join('');
+    }
+    renderMusicList();
+
+    function startMusicUploadDemo() {
+      const box = document.getElementById('musicUploadStatus');
+      box.innerHTML = `<div class="uploadbox" style="text-align:left;">
+        <div style="display:flex; justify-content:space-between; margin-bottom:8px;"><b style="color:var(--text)">new_track.mp3 上传中…</b><span id="pct">0%</span></div>
+        <div class="progress"><span id="bar" style="width:0%"></span></div>
+        <div style="margin-top:8px; color:var(--text-faint);">AI 节拍/段落解析将在上传完成后自动触发</div>
+      </div>`;
+      box.style.display='block';
+      let p = 0;
+      const timer = setInterval(() => {
+        p += 8 + Math.random()*10;
+        if (p >= 100) { p = 100; clearInterval(timer); toast('上传完成，AI 节拍/段落解析中…');
+          setTimeout(() => {
+            musics.unshift({name:'new_track（新上传）', bpm:120, dur:'2:15', tags:['前奏','主歌','副歌','尾奏']});
+            renderMusicList(); box.style.display='none'; toast('解析完成：已生成节拍网格与段落标记');
+          }, 1400);
+        }
+        document.getElementById('pct').textContent = Math.round(p)+'%';
+        document.getElementById('bar').style.width = p+'%';
+      }, 260);
+    }
+  </script>
+</body>
+</html>

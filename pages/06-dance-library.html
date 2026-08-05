@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>舞蹈库 · 机器人赛会演艺</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/common.css">
+<style>
+  .toolpanel { display:flex; align-items:center; gap:14px; flex-wrap:wrap; margin-bottom:18px; }
+  .toolpanel input[type=text] { flex:1; min-width:200px; background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:10px 14px; font-size:13px; }
+  .switch { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--text-dim); font-weight:700; }
+  .switch .track { width:38px; height:20px; border-radius:999px; background: var(--accent-soft); border:1px solid var(--accent); position:relative; cursor:pointer; }
+  .switch .track .knob { width:16px; height:16px; border-radius:50%; background:var(--accent); position:absolute; top:1px; left:1px; transition:.2s; }
+  .switch.off .track { background: var(--panel-2); border-color:var(--border); }
+  .switch.off .track .knob { left:calc(100% - 17px); background: var(--text-faint); }
+  .countpill { background:var(--panel); border:1px solid var(--border); border-radius:999px; padding:9px 16px; font-size:12px; font-weight:800; }
+  .dcard .thumb { height:170px; }
+</style>
+</head>
+<body class="theme-light">
+
+  <div class="topbar">
+    <div class="brandblock">
+      <span class="eyebrow">后台管理平台 · 自动产出</span>
+      <h1 class="pagetitle">舞蹈库 <small>DANCE · 机器人仿真通过后自动产出，音乐随来源序列继承，无需重新绑定</small></h1>
+    </div>
+    <div class="topnav">
+      <a class="navlink" href="../index.html">← 返回总览</a>
+      <a class="navlink" href="05-simulation-console.html">仿真控制台</a>
+      <a class="navlink" href="07-program-builder.html">节目库生成 →</a>
+    </div>
+  </div>
+
+  <div class="layout single">
+    <div class="toolpanel" style="padding:0 0;">
+      <input type="text" placeholder="搜索舞蹈名称 / 来源序列 / 机型">
+      <label class="switch" id="autoplaySwitch"><span class="track"><span class="knob"></span></span>自动播放</label>
+      <span class="countpill" id="cnt">6 支舞蹈</span>
+      <button class="pill-btn primary" onclick="toast('已刷新舞蹈库列表')">刷新</button>
+    </div>
+
+    <div class="cardgrid" id="danceGrid"></div>
+  </div>
+
+  <div class="hint-bar"><span><b>提示：</b>卡片默认使用 Canvas2D 播放骨架预览；实际系统中素材为仿真回放视频/重定向骨架数据。</span></div>
+
+  <script src="../js/common.js"></script>
+  <script>
+    const dances = [
+      {name:'开场·群体挥手迎宾', from:'ROBOT_ACTION_SEQUENCE #RSQ-014', music:'《启航》主题曲 · 126BPM', creator:'张编排', date:'2026-08-01'},
+      {name:'队形交叉步组合', from:'ROBOT_ACTION_SEQUENCE #RSQ-021', music:'开场鼓点 Beat · 98BPM', creator:'陈编排', date:'2026-08-02'},
+      {name:'谢幕鞠躬序列', from:'ROBOT_ACTION_SEQUENCE #RSQ-009', music:'《启航》主题曲 · 126BPM', creator:'张编排', date:'2026-07-30'},
+      {name:'节庆欢乐互动', from:'ROBOT_ACTION_SEQUENCE #RSQ-033', music:'节庆欢乐版 · 132BPM', creator:'张编排', date:'2026-08-03'},
+      {name:'单机平衡展示', from:'ROBOT_ACTION_SEQUENCE #RSQ-018', music:'开场鼓点 Beat · 98BPM', creator:'陈编排', date:'2026-08-01'},
+      {name:'旋转互动秀', from:'ROBOT_ACTION_SEQUENCE #RSQ-027', music:'节庆欢乐版 · 132BPM', creator:'陈编排', date:'2026-08-02'},
+    ];
+    function renderGrid() {
+      document.getElementById('danceGrid').innerHTML = dances.map((d,i)=>`
+        <div class="card dcard">
+          <div class="thumb"><span class="tag badge accent">DANCE · G1</span><canvas class="dskel" data-i="${i}" style="width:100%;height:100%;"></canvas></div>
+          <div class="body">
+            <div class="name">${d.name}</div>
+            <div class="meta">来源：${d.from}<br>音乐（继承）：${d.music}<br>创建人：${d.creator} · ${d.date}</div>
+            <div class="actions">
+              <button class="btn small ghost" data-play="${i}">暂停</button>
+              <a class="btn small primary" href="07-program-builder.html" style="margin-left:auto;">用于节目 →</a>
+            </div>
+          </div>
+        </div>`).join('');
+      document.querySelectorAll('.dskel').forEach(c => {
+        const stopper = startSkeletonPreview(c, {color:'#0f9c8e'});
+        c._stop = stopper;
+      });
+      document.querySelectorAll('[data-play]').forEach(btn=>{
+        let playing = true;
+        btn.addEventListener('click', () => {
+          const canvas = document.querySelector(`.dskel[data-i="${btn.getAttribute('data-play')}"]`);
+          playing = !playing;
+          btn.textContent = playing ? '暂停' : '播放';
+          if (!playing && canvas._stop) canvas._stop();
+          else if (playing) { canvas._stop = startSkeletonPreview(canvas, {color:'#0f9c8e'}); }
+        });
+      });
+    }
+    renderGrid();
+    document.getElementById('cnt').textContent = dances.length + ' 支舞蹈';
+
+    const sw = document.getElementById('autoplaySwitch');
+    sw.addEventListener('click', () => sw.classList.toggle('off'));
+  </script>
+</body>
+</html>
