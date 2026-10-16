@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>机器人执行 APP · 原型</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 32px 24px 60px;
+    font-family: "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: #f6f7f9; color: #171a1f;
+  }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  .page-note { font-size: 12.5px; color: #7b8493; margin: 0 0 26px; max-width: 68ch; line-height: 1.6; }
+
+  /* 三台设备的实际尺寸差得不小（1194→1512 宽），横排铺不开只会挤出横向滚动条，
+     改成纵向依次排开，每个都是 CSS 像素 1:1，不用切换/不用另外点开。 */
+  .gallery { display: flex; flex-direction: column; gap: 40px; }
+  .stage { display: flex; flex-direction: column; align-items: flex-start; }
+  .label { font-size: 13px; font-weight: 700; margin-bottom: 12px; color: #171a1f; }
+  .label small { display: block; font-weight: 500; color: #7b8493; font-size: 11px; margin-top: 2px; }
+
+  .frame-outer { position: relative; max-width: 100%; overflow-x: auto; }
+  .frame {
+    border-radius: 22px; background: #111827; border: 1px solid #273244; padding: 16px;
+    box-shadow: 0 12px 32px rgba(0,0,0,0.28);
+    position: relative; overflow: hidden; display: inline-block;
+  }
+  .frame iframe { display: block; border: none; border-radius: 12px; background: #0b1220; }
+</style>
+</head>
+<body>
+  <h1>机器人执行 APP · 原型</h1>
+  <p class="page-note">下面是 CSS 像素 1:1 的实际大小（不是缩小示意图），对应 iPad 横屏的逻辑分辨率——宽度超出窗口时框自己出横向滚动条，不会挤变形。这只是 CSS 像素等大，不是拿尺子量得出来的物理尺寸；要看真实物理大小，另开了一个校准页处理浏览器缩放和屏幕像素密度的问题。</p>
+
+  <div class="gallery" id="gallery"></div>
+
+<script>
+  // 目标设备的逻辑分辨率（CSS 像素/点）——用的是 iPad Pro 11" 横屏的官方点分辨率，
+  // 这个原型只对准这一个视角，不需要再列别的设备尺寸。
+  var DEVICES = [
+    { key: 'ipad11', label: 'iPad · 横屏', w: 1194, h: 834 }
+  ];
+
+  var gallery = document.getElementById('gallery');
+  DEVICES.forEach(function (d) {
+    var stage = document.createElement('div');
+    stage.className = 'stage';
+    stage.innerHTML =
+      '<div class="label">' + d.label + '<small>' + d.w + ' × ' + d.h + '</small></div>' +
+      '<div class="frame-outer">' +
+        '<div class="frame">' +
+          '<iframe src="app.html" style="width:' + d.w + 'px; height:' + d.h + 'px;"></iframe>' +
+        '</div>' +
+      '</div>';
+    gallery.appendChild(stage);
+  });
+</script>
+</body>
+</html>

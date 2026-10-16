@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>机器人执行 APP · 选型对比（真实尺寸）</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 28px 24px 60px;
+    font-family: "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: #f4f5f2; color: #20262b;
+  }
+  h1 { font-size: 21px; margin: 0 0 6px; }
+  .page-note { font-size: 12.5px; color: #5a6169; margin: 0 0 20px; max-width: 78ch; line-height: 1.7; }
+  .page-note b { color: #20262b; }
+
+  .calib-box {
+    background: #fff; border: 1px solid #9aa39a; border-radius: 10px;
+    padding: 14px 18px; margin-bottom: 30px; display: flex; align-items: center; gap: 22px; flex-wrap: wrap;
+    box-shadow: 0 1px 2px rgba(0,0,0,.04);
+  }
+  .calib-card {
+    width: 85.60mm; height: 53.98mm; flex: 0 0 auto;
+    background: #efe7d6; border: 1px solid #c9bd9e; border-radius: 3.18mm;
+    box-shadow: 0 1px 3px rgba(0,0,0,.08);
+  }
+  .calib-text { font-size: 12.5px; color: #5a6169; line-height: 1.7; max-width: 58ch; }
+  .calib-text b { color: #20262b; }
+  .calib-text kbd {
+    font-family: ui-monospace, monospace; font-size: 11px; background: #e3f0ec;
+    border: 1px solid #9aa39a; border-radius: 4px; padding: 1px 6px; color: #1f7a6c;
+  }
+
+  .stage { margin-bottom: 46px; }
+  .device-label { font-size: 14px; font-weight: 700; margin-bottom: 3px; }
+  .device-label small { display: block; font-weight: 500; color: #7b8493; font-size: 11.5px; margin-top: 3px; line-height: 1.6; }
+
+  .frame-outer { overflow-x: auto; padding-bottom: 6px; }
+  .device-frame {
+    background: #111827; border-radius: 4.5mm; box-shadow: 0 10px 28px rgba(0,0,0,.28);
+    display: inline-block;
+  }
+  /* 屏幕区域：真实 mm 尺寸，超出的内容裁掉（不出现滚动条）——这一层只负责"这块屏幕
+     物理上有多大"，跟里面塞了什么内容无关。背景色跟 app.html 自己的页面底色对齐，
+     万一有零点几像素的取整误差露出一点点缝，也是跟内容同色，不会看出来一条黑边。 */
+  .screen-mm {
+    position: relative; overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+    background: #f6f7f9;
+  }
+  /* App 永远按它自己设计的目标分辨率（1194×834，iPad 横屏那一个断点）原样渲染，
+     一个字节都不改 app.html 源码，也不做非等比拉伸（那样比例会变形，按钮/卡片都会
+     被拉长变扁）——整体等比放大到"刚好铺满这块屏幕区域"（取宽高两个方向缩放比例
+     里更大的那个，效果类似 CSS background-size:cover），比例完全不变，缩放比例是
+     每台设备物理尺寸反算出来的固定值。多出来的那一小圈（因为这台设备的屏幕比例
+     跟 1194:834 不完全一样）会被这块区域自己的 overflow:hidden 裁掉一点点边缘，
+     不会露出色块填充的空白——用"裁一点边"换"没有色块"，这样"屏幕上看到的东西"
+     跟真实效果最接近，不是把 App 挤扁或者拉长凑数字。 */
+  .scaler { width: 1194px; height: 834px; flex: 0 0 auto; transform-origin: center center; }
+  .scaler iframe { width: 1194px; height: 834px; border: none; display: block; background: #f6f7f9; }
+</style>
+</head>
+<body>
+  <h1>机器人执行 APP · 选型对比（真实物理尺寸）</h1>
+  <p class="page-note">
+    黑色边框=真实机身尺寸（含边框），中间区域=真实可视屏幕物理大小，都是 CSS 毫米单位画的，<b>校准过浏览器缩放之后就是物理准确的</b>（没校准的话，看到的实际大小跟真机对不上，这是浏览器缩放的问题，不是这个页面画错了，下面有校准条）。屏幕区域里面统一放的是 <b>app.html 在设计目标分辨率（1194×834px）下的真实渲染，等比放大铺满这块屏幕</b>——不改 app.html 一行代码、也不做非等比拉伸变形，铺满之后超出屏幕边界的一点点内容直接裁掉，不会看到黑色/灰色的空白填充，也不会因为塞进变窄的空间让内部写死宽度的网格顶出滚动条、切乱内容。
+  </p>
+
+  <div class="calib-box">
+    <div class="calib-card"></div>
+    <div class="calib-text">
+      <b>先校准</b>：拿一张实体银行卡（85.6×54mm）贴到左边这个卡片轮廓上比对，用 <kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>Ctrl</kbd>+<kbd>-</kbd> 调浏览器缩放，直到边缘刚好重合，再看下面两台设备才是准的。
+    </div>
+  </div>
+
+  <div id="stages"></div>
+
+<script>
+  // 整机尺寸（w/h，mm）是官网/评测站查到的准确数字；屏幕可视区域（screenW/screenH）
+  // 是按分辨率+ppi/对角线反算的估算值，官方没单独公布屏幕区域尺寸，四边对称是假设。
+  // 1194×834px 换算成 mm（按 CSS 固定 96px=1inch）= 315.9125 × 220.7625mm，用来算
+  // App 原生渲染要缩小到多少倍才能贴合每台设备的真实屏幕尺寸。
+  var APP_W_PX = 1194, APP_H_PX = 834;
+  var APP_W_MM = APP_W_PX / 96 * 25.4;   // 315.9125
+  var APP_H_MM = APP_H_PX / 96 * 25.4;   // 220.7625
+
+  var DEVICES = [
+    {
+      label: '华为 MatePad 11.5 2026',
+      sub: '整机 262.6×177.5mm（官网规格）· 屏幕约 243.7×158.8mm（按 2456×1600px @256ppi 反算）· 厚 6.1mm · 约 515g',
+      bodyW: 262.6, bodyH: 177.5,
+      screenW: 243.68, screenH: 158.75
+    },
+    {
+      label: '小米平板 7',
+      sub: '整机 251.22×173.42mm（官网/评测站参数，跟用户实测吻合）· 屏幕约 236.6×158.0mm（按 3200×2136px、11.2″对角线反算）· 厚 6.18mm · 约 500g',
+      bodyW: 251.22, bodyH: 173.42,
+      screenW: 236.63, screenH: 158.0
+    }
+  ];
+
+  var stages = document.getElementById('stages');
+  DEVICES.forEach(function (d) {
+    var bezelX = (d.bodyW - d.screenW) / 2;
+    var bezelY = (d.bodyH - d.screenH) / 2;
+    // 用 Math.max（不是 min）——取"能铺满屏幕"需要的更大那个缩放比例，让内容盖满
+    // 整个屏幕区域，多出来的一点点边靠 .screen-mm 的 overflow:hidden 裁掉，不留
+    // 空白色块；等比缩放，不拉伸变形。
+    var scale = Math.max(d.screenW / APP_W_MM, d.screenH / APP_H_MM);
+    var stage = document.createElement('div');
+    stage.className = 'stage';
+    stage.innerHTML =
+      '<div class="device-label">' + d.label + '<small>' + d.sub + '</small></div>' +
+      '<div class="frame-outer">' +
+        '<div class="device-frame" style="padding:' + bezelY + 'mm ' + bezelX + 'mm;">' +
+          '<div class="screen-mm" style="width:' + d.screenW + 'mm; height:' + d.screenH + 'mm;">' +
+            '<div class="scaler" style="transform:scale(' + scale.toFixed(4) + ');">' +
+              '<iframe src="app.html"></iframe>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    stages.appendChild(stage);
+  });
+</script>
+</body>
+</html>

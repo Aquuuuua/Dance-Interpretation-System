@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>机器人执行 APP · 多机型预览</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 32px 24px 60px;
+    font-family: "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: #f6f7f9; color: #171a1f;
+  }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  .page-note { font-size: 12.5px; color: #7b8493; margin: 0 0 8px; max-width: 74ch; line-height: 1.7; }
+  .page-note b { color: #171a1f; }
+
+  /* 自适应网格：卡片自己按可用宽度换行、变宽变窄，不用横向滚动条，也不用手动切换 */
+  .gallery {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 26px; margin-top: 26px;
+  }
+  .device-card-wrap { display: flex; flex-direction: column; }
+  .device-label { font-size: 13px; font-weight: 700; margin-bottom: 8px; color: #171a1f; }
+  .device-label small { display: block; font-weight: 500; color: #7b8493; font-size: 11px; margin-top: 2px; }
+
+  /* 卡片本身：按各机型真实长宽比定形状（container-type:size 让里面的缩放能用 cqw/cqh
+     算出"贴着卡片当前渲染宽高、不管卡片被挤成多宽多窄"的缩放比例，纯 CSS 做自适应
+     缩放，不用 JS 监听 resize）。 */
+  .device-card {
+    container-type: size;
+    background: #111827; border: 1px solid #273244; border-radius: 16px;
+    box-shadow: 0 10px 28px rgba(0,0,0,.24);
+    overflow: hidden; position: relative;
+    display: flex; align-items: center; justify-content: center;
+  }
+  /* 里面永远是 app.html 在它自己设计的目标分辨率（1194×834，iPad 横屏那个唯一的
+     断点）下的真实渲染——不是把 app 重新塞进每个机型各自的宽度去触发不同的响应式
+     断点（那样會让内容跳成手机窄屏堆叠版，不是原来设计的样子）。改成整体等比缩放，
+     缩放比例取"贴着卡片当前宽高、哪个方向先顶到边就按哪个来"（min(cqw,cqh) 那种
+     contain 逻辑），卡片形状跟 1194:834 差得越多，两边露出的深色边就越宽——这正好
+     直观地告诉你"这台设备的屏幕形状跟 App 设计的目标形状差多少"。 */
+  .scaler {
+    width: 1194px; height: 834px; flex: 0 0 auto;
+    transform-origin: center center;
+  }
+  .scaler iframe { width: 1194px; height: 834px; border: none; display: block; background: #0b1220; }
+
+  .ratio-tag {
+    position: absolute; left: 10px; top: 10px; z-index: 2;
+    font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+    font-size: 10.5px; color: #cbd5e1; background: rgba(15,23,42,.72);
+    padding: 3px 8px; border-radius: 999px; letter-spacing: .02em;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+  <h1>机器人执行 APP · 多机型预览</h1>
+  <p class="page-note">
+    每张卡片形状按对应机型真实长宽比例画（数据取自「真机尺寸校准」页），里面统一放的是 <b>app.html 在设计目标分辨率（1194×834，iPad 横屏这一个断点）下的真实渲染</b>，整体等比缩小贴合卡片——不是把 App 塞进各机型各自的窄宽度重新触发响应式布局（那样会变成手机堆叠版，不是本来的样子）。卡片跟 1194:834 形状差得越多，两侧/上下露出的深色边就越宽，这个"露边多少"本身就直观反映了该设备屏幕形状跟 App 设计目标形状的差异。<br>
+    华为 MatePad 11.5S 那张用的是官方<b>整机含边框尺寸</b>（官方没公布屏幕单独的可视区域数据），比实际可视屏幕范围略"胖"一点；其余几个都是屏幕本身的比例。
+  </p>
+
+  <div class="gallery" id="gallery"></div>
+
+<script>
+  // 六个机型的长宽比例（W:H），数据来源跟「真机尺寸校准」页一致：
+  // - iPad Pro 11" / 13.3"笔记本 / 14.2"笔记本：官方逻辑分辨率（点）
+  // - 小米平板 2SE(9.7") / 小米平板 7(11.2")：用户实测屏幕 mm
+  // - 华为 MatePad 11.5S：官方整机含边框 mm（官方未公布屏幕单独长宽）
+  var DEVICES = [
+    { label: '小米平板 2SE', sub: '9.7″ · 226×147mm 实测', w: 226, h: 147 },
+    { label: 'iPad · 横屏', sub: '11.0″ · 1194×834pt', w: 1194, h: 834 },
+    { label: '小米平板 7', sub: '11.2″ · 251.22×173.42mm 实测', w: 251.22, h: 173.42 },
+    { label: '华为 MatePad 11.5S', sub: '11.5″ · 261.0×177.3mm 整机', w: 261.0, h: 177.3 },
+    { label: '笔记本 13.3″', sub: '1280×800', w: 1280, h: 800 },
+    { label: '笔记本 14.2″', sub: '1512×982', w: 1512, h: 982 }
+  ];
+
+  var gallery = document.getElementById('gallery');
+  DEVICES.forEach(function (d) {
+    var ratio = (d.w / d.h).toFixed(4);
+    var wrap = document.createElement('div');
+    wrap.className = 'device-card-wrap';
+    wrap.innerHTML =
+      '<div class="device-label">' + d.label + '<small>' + d.sub + '</small></div>' +
+      '<div class="device-card" style="aspect-ratio:' + d.w + '/' + d.h + ';">' +
+        '<span class="ratio-tag">' + ratio + '</span>' +
+        '<div class="scaler" style="transform:scale(min(100cqw / 1194, 100cqh / 834));">' +
+          '<iframe src="app.html"></iframe>' +
+        '</div>' +
+      '</div>';
+    gallery.appendChild(wrap);
+  });
+</script>
+</body>
+</html>

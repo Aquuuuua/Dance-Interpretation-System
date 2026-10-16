@@ -1,0 +1,18 @@
+@import './assets/common.css';
+
+html, body, #app { height: 100%; }
+
+/* 舞蹈处理状态徽标：Web 舞蹈库、节目编排舞蹈库与轨道方案按钮共用，App 原型保持同一套配色。 */
+.status-badge {
+  display:inline-block; width:auto; align-self:flex-start; max-width:100%; margin:4px 0 2px; padding:2px 8px; border:1px solid transparent; border-radius:999px;
+  font-size:11px; font-weight:600; line-height:1.6; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:pointer;
+}
+.status-badge.tone-draft { background:#f1f3f5; color:#6b7280; border-color:#e2e5e9; }
+.status-badge.tone-retarget { background:#fff4e5; color:#b45309; border-color:#fcd9a8; }
+.status-badge.tone-single { background:#e8f7ef; color:#15803d; border-color:#b7e4c7; }
+.status-badge.tone-multi { background:#e8f0ff; color:#1d4ed8; border-color:#bcd0fb; }
+.status-badge.tone-none { background:#fdecec; color:#b91c1c; border-color:#f5c2c2; }
+/* 卡片里的状态：无底色，圆点 + 彩色文字；轨道方案按钮在蓝色块上，仍用带底色的样式。 */
+.status-badge.plain { margin:0; padding:0; border:0; background:transparent !important; font-size:12px; font-weight:600; line-height:1.5; }
+.status-badge.plain::before { content:""; display:inline-block; width:6px; height:6px; margin-right:5px; border-radius:50%; background:currentColor; vertical-align:middle; }
+.status-badge.plain:hover { text-decoration:underline; }
