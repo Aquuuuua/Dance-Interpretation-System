@@ -1,0 +1,18 @@
+export const MEGADANCE_GENRES = {
+  Hiphop: '嘻哈',
+  Popping: '震感舞',
+  Locking: '锁舞',
+  Breaking: '霹雳舞',
+  Jazz: '爵士舞',
+  Urban: '都市编舞',
+  Choreography: '融合编舞',
+  Korean: '韩舞',
+  Chinese: '中国舞',
+  ShenYun: '身韵',
+  HanTang: '汉唐舞',
+  DunHuang: '敦煌舞',
+  Kun: '昆舞',
+  Dai: '傣族舞',
+  Miao: '苗族舞',
+  Wei: '维吾尔族舞',
+}

@@ -1,5 +1,6 @@
 <script setup>
 import { zoneTypeOf, shapePathD, centroidOf, captureNaturalSize } from '../lib/mapStore'
+import MapPerformanceHighlight from './MapPerformanceHighlight.vue'
 
 // rotate=false 用在小尺寸固定框的场景（卡片缩略图/绑定预览）——那种框本身带 overflow:hidden，
 // 转个角度之后图形的外接矩形变大，会被框边硬裁掉一大块，区域看着就对不上了；索性缩略图不转，
@@ -21,11 +22,12 @@ function onImgLoad(e) { captureNaturalSize(props.map, e.target) }
   <div class="map-zones-wrap" :style="{ transform: rotate ? `rotate(${map.rotation || 0}deg)` : 'none' }">
     <img class="map-zones-img" :style="{ objectFit: fit }" :src="map.imageUrl" :alt="map.name" @load="onImgLoad">
     <svg v-if="map.naturalW" class="map-zones-svg" :viewBox="`0 0 ${map.naturalW} ${map.naturalH}`" :preserveAspectRatio="fit === 'contain' ? 'xMidYMid meet' : 'xMidYMid slice'">
+      <MapPerformanceHighlight :map="map" />
       <path
         v-for="c in map.corrections" :key="c.id" :d="shapePathD(c, false)" fill="none"
         :stroke="c.erase ? '#fff' : '#111'" :stroke-width="c.erase ? 16 : 3" stroke-linecap="round" stroke-linejoin="round"
       />
-      <g v-for="z in map.zones" :key="z.id">
+      <g v-for="z in map.zones.filter(z => z.type !== 'performance')" :key="z.id">
         <path :d="shapePathD(z, true)" :fill="zoneTypeOf(z.type).fill" :stroke="zoneTypeOf(z.type).stroke" stroke-width="2" />
         <text
           :x="centroidOf(z.points)[0]" :y="centroidOf(z.points)[1]" text-anchor="middle" dominant-baseline="middle"

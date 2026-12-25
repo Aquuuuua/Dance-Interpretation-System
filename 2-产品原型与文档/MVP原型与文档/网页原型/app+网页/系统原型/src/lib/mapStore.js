@@ -1,6 +1,8 @@
+import { autoPatch, DEFAULT_NODE } from './fixtureStore'
 import { reactive } from 'vue'
 import exhibitionHall2F from '../assets/maps/exhibition-hall-2f.png'
 import exhibitionHall2FRevised from '../assets/maps/exhibition-hall-2f-revised.png'
+import mainStageDemo from '../assets/maps/main-stage-demo.svg'
 
 // 地图＝上传的真实场地平面图（CAD 导出图/实地扫描图）。"绑定场地"和"绑定地图"是同一件事——
 // 节目编排页里选的就是这里上传、标注好功能区域的地图，不再有另一套写死的形状预设。
@@ -47,7 +49,36 @@ export const maps = reactive([
     ],
     corrections: [],
   },
+  // 编排示例：专门给队形编排用的干净场地。表演区是一整块 20m 的大矩形（不再是沿斜墙描的窄多边形），
+  // 观看区在台口正前方，后台在舞台后面、通道在右侧，各区边界互不重叠。底图按 1000×700 设计坐标绘制，
+  // 舞台上那层淡格子是 1 米参考格（38px/m）。
+  {
+    id: 'm4', name: '主舞台（编排示例）', imageUrl: mainStageDemo, uploader: '超级管理员', createdAt: '2026-10-19',
+    rotation: 0, naturalW: 1000, naturalH: 700, siteLength: 20, siteWidth: 16, clearHeight: 6,
+    zones: [
+      { id: 'z-ms-1', type: 'performance', tool: 'rect', points: [[120, 110], [880, 110], [880, 430], [120, 430]] },
+      { id: 'z-ms-2', type: 'viewing', tool: 'rect', points: [[120, 470], [880, 470], [880, 620], [120, 620]] },
+      { id: 'z-ms-3', type: 'support_backstage', tool: 'rect', points: [[70, 40], [880, 40], [880, 106], [70, 106]] },
+      { id: 'z-ms-4', type: 'support_corridor', tool: 'rect', points: [[894, 40], [934, 40], [934, 600], [894, 600]] },
+      { id: 'z-ms-5', type: 'gate', tool: 'rect', points: [[440, 626], [560, 626], [560, 668], [440, 668]] },
+      { id: 'z-ms-6', type: 'emergency', tool: 'rect', points: [[64, 500], [108, 500], [108, 560], [64, 560]] },
+    ],
+    corrections: [],
+    // 灯位：台口前方两台吊挂（就是现场那两台迷你摇头灯，转换器 OUT1 / OUT2），舞台两侧两台落地帕灯（示意不同灯型），坐标按米（地图左上角为原点）
+    lights: [
+      { id: 'L1', name: '左前吊挂', x: 5, y: 10.3, height: 5.5, mount: 'hang', type: 'mini18', patch: { node: '2.0.0.100', universe: 0, address: 1 } },
+      { id: 'L2', name: '右前吊挂', x: 15, y: 10.3, height: 5.5, mount: 'hang', type: 'mini18', patch: { node: '2.0.0.100', universe: 1, address: 1 } },
+      { id: 'L3', name: '左侧落地', x: 1.6, y: 4, height: 0.5, mount: 'floor', type: 'par', patch: { node: '2.0.0.100', universe: 2, address: 1 } },
+      { id: 'L4', name: '右侧落地', x: 18.4, y: 4, height: 0.5, mount: 'floor', type: 'par', patch: { node: '2.0.0.100', universe: 2, address: 9 } },
+    ],
+  },
 ])
+// 没写灯位的地图补一个空数组，后面统一按 map.lights 读；旧灯位补上灯型（默认迷你摇头灯）和接线（一台一路）
+maps.forEach(m => {
+  if (!m.lights) m.lights = []
+  m.lights.forEach(l => { if (!l.type) l.type = 'mini18' })
+  if (m.lights.some(l => !l.patch)) autoPatch(m.lights.filter(l => !l.patch), { perUniverse: true })
+})
 
 // App 端提交的现场建图任务。原型里两端共用这份 store，模拟采集结果回传管理端；
 // 正式接入时由任务接口与地图处理服务替代。
@@ -115,7 +146,7 @@ function today() {
 
 let mapSeq = 100
 export function addMap({ name, imageUrl, uploader }) {
-  const item = { id: 'm' + (mapSeq++), name, imageUrl, uploader, createdAt: today(), rotation: 0, naturalW: 0, naturalH: 0, siteLength: null, siteWidth: null, clearHeight: null, zones: [], corrections: [] }
+  const item = { id: 'm' + (mapSeq++), name, imageUrl, uploader, createdAt: today(), rotation: 0, naturalW: 0, naturalH: 0, siteLength: null, siteWidth: null, clearHeight: null, zones: [], corrections: [], lights: [] }
   maps.unshift(item)
   return item
 }
@@ -226,4 +257,56 @@ export function centroidOf(points) {
   const sx = points.reduce((s, p) => s + p[0], 0)
   const sy = points.reduce((s, p) => s + p[1], 0)
   return [sx / n, sy / n]
+}
+
+// 表演区的实际长宽（米）：表演区多边形外接矩形占整张图的比例 × 场地真实长宽。
+// 没标表演区、或没填场地尺寸时返回 null。
+export function performanceZoneMeters(m) {
+  const z = m && (m.zones || []).find(z => z.type === 'performance')
+  if (!z || !m.naturalW || !m.siteLength || !m.siteWidth) return null
+  const xs = z.points.map(p => p[0]), ys = z.points.map(p => p[1])
+  return {
+    length: (Math.max(...xs) - Math.min(...xs)) / m.naturalW * m.siteLength,
+    width: (Math.max(...ys) - Math.min(...ys)) / m.naturalH * m.siteWidth,
+  }
+}
+
+// 灯位：x / y 是米（地图左上角为原点，跟场地长宽同一套尺度），height 是灯头离地高度，mount 吊挂 / 落地。
+let lightSeq = 100
+export function addLight(mapId, { x, y, height = 3, mount = 'hang' }) {
+  const m = findMap(mapId)
+  if (!m) return null
+  // 新灯默认迷你摇头灯，接线接在已有的灯后面（同一台转换器，下一路、地址 A001），部署时可以改
+  const last = m.lights.reduce((a, l) => Math.max(a, l.patch?.universe ?? -1), -1)
+  const light = { id: 'L' + (lightSeq++), name: '灯 ' + (m.lights.length + 1), x, y, height, mount, type: 'mini18', patch: { node: m.lights[0]?.patch?.node || DEFAULT_NODE, universe: last + 1, address: 1 } }
+  m.lights.push(light)
+  return light
+}
+// 默认四盏灯：台口前方 2 盏吊挂 + 两侧 2 盏落地，位置按场地长宽算
+export function defaultMapLights(m) {
+  const L = Number(m.siteLength), W = Number(m.siteWidth), hang = Math.min(4.5, Number(m.clearHeight) || 4.5)
+  const at = (k, v) => Math.round(k * v * 10) / 10
+  const stamp = lightSeq
+  lightSeq += 4
+  const lights = [
+    { name: '左前吊挂', x: at(L, .25), y: at(W, .85), height: hang, mount: 'hang' },
+    { name: '右前吊挂', x: at(L, .75), y: at(W, .85), height: hang, mount: 'hang' },
+    { name: '左侧落地', x: at(L, .08), y: at(W, .35), height: .5, mount: 'floor' },
+    { name: '右侧落地', x: at(L, .92), y: at(W, .35), height: .5, mount: 'floor' },
+  ].map((l, i) => ({ ...l, id: 'L' + (stamp + i), type: 'mini18' }))
+  autoPatch(lights, { perUniverse: true })
+  return lights
+}
+// 地图一开始自带四盏灯（要先有场地尺寸才算得出位置）；用户自己删光就不再补
+export function ensureMapLights(m) {
+  if (!m || m.lightsSeeded || !m.siteLength || !m.siteWidth) return
+  if (!m.lights.length) m.lights = defaultMapLights(m)
+  m.lightsSeeded = true
+}
+export function removeLight(mapId, lightId) {
+  const m = findMap(mapId)
+  if (!m) return false
+  const idx = m.lights.findIndex(l => l.id === lightId)
+  if (idx >= 0) { m.lights.splice(idx, 1); return true }
+  return false
 }

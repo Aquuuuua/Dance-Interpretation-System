@@ -6,24 +6,16 @@ defineProps({
 </script>
 
 <template>
-  <div class="pagehead">
-    <div class="crumb" v-if="crumbs.length">
-      <template v-for="(c, i) in crumbs" :key="i">
-        <router-link v-if="c.to" :to="c.to">{{ c.label }}</router-link>
-        <span v-else>{{ c.label }}</span>
-        <span v-if="i < crumbs.length - 1">›</span>
-      </template>
-    </div>
+  <div v-if="$slots.actions" class="pagehead">
     <div class="pagehead-row">
-      <h1 class="pagetitle" v-if="title">{{ title }}</h1>
       <div class="pagehead-actions"><slot name="actions" /></div>
     </div>
   </div>
 </template>
 
 <style scoped>
-.pagehead { padding: 18px 24px 14px; border-bottom: 1px solid var(--border); }
-.pagehead-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
-.pagehead-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.pagehead { padding:10px 24px; border-bottom:0; }
+.pagehead-row { display:flex; align-items:center; justify-content:flex-end; gap:12px; }
+.pagehead-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-width:0; }
 .pagetitle { font-size: 18px; font-weight: 760; margin: 0; color: var(--text); }
 </style>

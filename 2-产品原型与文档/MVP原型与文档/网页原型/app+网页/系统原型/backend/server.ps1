@@ -1,7 +1,8 @@
+param([ValidateRange(1024,65535)][int]$Port = 8010)
+
 chcp 65001 > $null
 Add-Type -AssemblyName System.Web
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$port = 8010
 $exe = Join-Path $root 'bin\inertialize_cli.exe'
 $retimeExe = Join-Path $root 'bin\retime_cli.exe'
 $bvhDir = Join-Path $root 'bvh'

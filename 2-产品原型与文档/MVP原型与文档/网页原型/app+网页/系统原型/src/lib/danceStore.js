@@ -1,5 +1,6 @@
 import { reactive } from 'vue'
 import { currentAccount, isPlatformAdmin } from './authStore'
+import { recordOperation } from './operationLog'
 
 // 舞蹈库(DanceLibrary)和舞蹈编排页(DanceEdit)是两个路由、两个组件实例，用这个模块级的共享
 // reactive 数组充当"数据库"，两边 import 同一份引用，这样编排页才能读到/改到列表里同一条记录
@@ -30,9 +31,12 @@ export const STATUS_LIST = ['编排中', '重定向', '可部署']
 // （取歌曲的哪一段，秒）、start（这一段落在舞蹈自己时间线上的起点，秒）、bpm、rate（恒为 1）。节目编排页据此在
 // 舞蹈块上显示"♪ 带音乐 / 已对齐 / 不一致"，并支持把舞蹈的音乐带入节目音乐。d1~d4 预置了几种情况用来演示：
 // d1 单曲、d2 两首歌串烧（103→152BPM）、d3 单曲但 BPM 跟默认节目音乐对不上、d4 用库里的串烧曲目。
+// trajectory：舞蹈自带的位移（只有会走动的舞蹈才有）——根节点全程轨迹的关键帧 [时间秒, 向前米, 向左米]，
+// 相对机器人跳这段舞时的起点和朝向；没有就是原地跳。终点位移＝最后一帧，包络＝全部点的外接范围。
+// d2 走交叉步，d4 中途大幅向前绕出去、结尾回到起点附近（终点在范围内但过程会出界，用来演示出界检查）。
 export const dances = reactive([
   {
-    id: 'd1', time: '2026-09-12 10:20', name: '开场·群体挥手迎宾', music: '《启航》主题曲', duration: 24.4, status: '可部署', org: 'o1', creator: '陈曦', openEdit: true,
+    id: 'd1', segments: 2, time: '2026-09-12 10:20', name: '开场·群体挥手迎宾', music: '《启航》主题曲', duration: 24.4, status: '可部署', org: 'o1', creator: '陈曦', openEdit: true,
     musicClips: [{ id: 1, musicIndex: 0, srcStart: 9.5, srcEnd: 33.9, start: 0, rate: 1, fadeIn: 0, fadeOut: 0, bpm: 103, beatsPerBar: 4, beatUnit: 4, beatOffset: 0 }],
     actions: [
       { id: 'sa1', name: 'A_双手擦窗画圈', dur: 3.6, color: '#2dd6c4', start: 0 },
@@ -46,26 +50,84 @@ export const dances = reactive([
     ],
   },
   {
-    id: 'd2', time: '2026-09-15 16:05', name: '队形交叉步组合', music: '开场鼓点 Beat', duration: 68, status: '重定向', org: 'o1', creator: '陈曦', openEdit: true, actions: [],
+    id: 'd2', segments: 1, time: '2026-09-15 16:05', name: '队形交叉步组合', music: '开场鼓点 Beat', duration: 68, status: '重定向', org: 'o1', creator: '陈曦', openEdit: true, actions: [],
+    trajectory: [[0, 0, 0], [10, 0.6, 0.8], [20, 0.6, -0.8], [34, 0, 0], [48, 0.5, 1.0], [68, 0.9, 0]],
     musicClips: [
       { id: 1, musicIndex: 0, srcStart: 61, srcEnd: 95, start: 0, rate: 1, fadeIn: 0, fadeOut: 0, bpm: 103, beatsPerBar: 4, beatUnit: 4, beatOffset: 0 },
       { id: 2, musicIndex: 2, srcStart: 20, srcEnd: 54, start: 34, rate: 1, fadeIn: 0, fadeOut: 0, bpm: 152, beatsPerBar: 4, beatUnit: 4, beatOffset: 0 },
     ],
   },
   {
-    id: 'd3', time: '2026-09-18 09:40', name: '谢幕鞠躬序列', music: '《启航》主题曲', duration: 24, status: '可部署', org: 'o1', creator: '陈曦', openEdit: false, actions: [],
+    id: 'd3', segments: 1, time: '2026-09-18 09:40', name: '谢幕鞠躬序列', music: '《启航》主题曲', duration: 24, status: '可部署', org: 'o1', creator: '陈曦', openEdit: false, actions: [],
     musicClips: [{ id: 1, musicIndex: 1, srcStart: 30, srcEnd: 54, start: 0, rate: 1, fadeIn: 0, fadeOut: 0, bpm: 108, beatsPerBar: 4, beatUnit: 4, beatOffset: 0 }],
   },
   {
-    id: 'd4', time: '2026-09-23 14:30', name: '节庆欢乐互动', music: '节庆欢乐版', duration: 135, status: '重定向', org: 'o1', creator: '陈曦', openEdit: true, actions: [],
+    id: 'd4', segments: 2, time: '2026-09-23 14:30', name: '节庆欢乐互动', music: '节庆欢乐版', duration: 45, status: '重定向', org: 'o1', creator: '陈曦', openEdit: true, actions: [],
+    trajectory: [[0, 0, 0], [8, 0.6, 0], [16, 1.8, 0.4], [24, 1.8, -0.4], [34, 0.6, -0.2], [45, 0.2, 0]],
     musicClips: [{ id: 1, musicIndex: 3, srcStart: 0, srcEnd: 135, start: 0, rate: 1, fadeIn: 0, fadeOut: 0, bpm: 103, beatsPerBar: 4, beatUnit: 4, beatOffset: 0 }],
   },
-  { id: 'd5', time: '2026-09-26 11:15', name: '单机平衡展示', music: '开场鼓点 Beat', duration: 96, status: '重定向', org: 'o2', creator: '孙浩', openEdit: true, actions: [] },
-  { id: 'd6', time: '2026-10-08 17:01', name: '旋转互动秀', music: '节庆欢乐版', duration: 200, status: '编排中', org: 'o2', creator: '郑凯', openEdit: false, actions: [] },
+  { id: 'd5', segments: 1, time: '2026-09-26 11:15', name: '单机平衡展示', music: '开场鼓点 Beat', duration: 96, status: '重定向', org: 'o2', creator: '孙浩', openEdit: true, actions: [] },
+  { id: 'd6', segments: 3, time: '2026-10-08 17:01', name: '旋转互动秀', music: '节庆欢乐版', duration: 200, status: '编排中', org: 'o2', creator: '郑凯', openEdit: false, actions: [] },
+  // neon副歌的两段舞：来自 7-动作素材/视频转骨架/neon副歌（视频转骨架得到的 Person 1.bvh），按音乐的主歌 / 副歌切成两段，给节目 p7 用
+  { id: 'd7', segments: 1, time: '2026-11-02 17:40', name: 'neon·主歌律动', music: 'neon副歌', duration: 10.4, status: '可部署', org: 'o1', creator: '陈曦', openEdit: true, actions: [], source: 'neon副歌/Person 1.bvh',
+    musicClips: [{ id: 1, musicIndex: 4, srcStart: 0, srcEnd: 10.4, start: 0, rate: 1, fadeIn: 0, fadeOut: 0, bpm: 98, beatsPerBar: 4, beatUnit: 4, beatOffset: 0 }] },
+  { id: 'd8', segments: 1, time: '2026-11-02 17:40', name: 'neon·副歌爆发', music: 'neon副歌', duration: 9.8, status: '可部署', org: 'o1', creator: '陈曦', openEdit: true, actions: [], source: 'neon副歌/Person 1.bvh',
+    musicClips: [{ id: 1, musicIndex: 4, srcStart: 10.46, srcEnd: 20.26, start: 0, rate: 1, fadeIn: 0, fadeOut: 0, bpm: 98, beatsPerBar: 4, beatUnit: 4, beatOffset: 0 }] },
+  // 领舞：跟 d8（副歌爆发）同一段副歌音乐、同样 9.8s，但动作不一样——一台机器人在大家跳副歌爆发时单独跳这支，当领舞用（节目编排演示）
+  { id: 'd9', segments: 1, time: '2026-11-17 10:20', name: 'neon·领舞solo', music: 'neon副歌', duration: 9.8, status: '可部署', org: 'o1', creator: '陈曦', openEdit: true, actions: [], source: 'neon副歌/Person 1.bvh',
+    musicClips: [{ id: 1, musicIndex: 4, srcStart: 10.46, srcEnd: 20.26, start: 0, rate: 1, fadeIn: 0, fadeOut: 0, bpm: 98, beatsPerBar: 4, beatUnit: 4, beatOffset: 0 }] },
 ])
+
+const arrangementStorage = 'performance-saved-dance-arrangements-v1'
+const savedArrangements = new Map()
+try {
+  const records = JSON.parse(localStorage.getItem(arrangementStorage) || '[]')
+  for (const record of Array.isArray(records) ? records : []) {
+    if (!record?.id) continue
+    const index = dances.findIndex(dance => dance.id === record.id)
+    if (record.deleted) {
+      savedArrangements.set(record.id, record)
+      if (index !== -1) dances.splice(index, 1)
+      continue
+    }
+    if (!Array.isArray(record.actions) || !Array.isArray(record.musicClips)) continue
+    savedArrangements.set(record.id, record)
+    const existing = dances[index]
+    if (existing) Object.assign(existing, record)
+    else dances.unshift(record)
+  }
+} catch { /* The sample dances remain available. */ }
+
+export function saveDanceArrangement(dance, patch) {
+  const record = JSON.parse(JSON.stringify({ ...dance, ...patch }))
+  const next = new Map(savedArrangements)
+  next.set(dance.id, record)
+  localStorage.setItem(arrangementStorage, JSON.stringify([...next.values()]))
+  savedArrangements.set(dance.id, record)
+  Object.assign(dance, patch)
+}
 
 export function findDance(id) {
   return dances.find(d => d.id === id)
+}
+
+// Illustrative histories for existing demo records; actual user operations are appended separately.
+for (const dance of dances) {
+  if (dance.operationLogs?.length) continue
+  const started=new Date((dance.time || '2026-11-17 10:00').replace(' ','T'))
+  const entries=[
+    ['创建舞蹈','建立舞蹈编排'],
+    ['更新舞蹈编排',`${dance.music || '无音乐'} · ${Number(dance.duration || 0).toFixed(1)} 秒`],
+  ]
+  if(dance.status==='可部署')entries.push(['完成重定向','生成机器人动作预览'],['确认仿真结果','审核通过，舞蹈可部署'])
+  else if(dance.status==='重定向')entries.push(['提交重定向处理','等待处理结果'])
+  if(dance.openEdit)entries.push(['开启共创','允许协作编辑'])
+  entries.push(['保存舞蹈编排','保存当前编排'])
+  dance.operationLogs=entries.map(([action,detail],index)=>{
+    const date=new Date(started.getTime()+index*7*60000)
+    const pad=n=>String(n).padStart(2,'0')
+    return {id:`demo-${dance.id}-${index}`,actor:dance.creator,time:`${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`,action,detail,demo:true}
+  })
 }
 
 // 编辑权限：创建人自己随时能改；openEdit=true（创建人开放共创后）组织内谁都能改；否则锁着，别人只能看。
@@ -83,9 +145,11 @@ export function nowStamp() {
   return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())} ${p(t.getHours())}:${p(t.getMinutes())}`
 }
 export function duplicateDance(d) {
+  let id = 'd' + copySeq++
+  while (findDance(id) || savedArrangements.has(id)) id = 'd' + copySeq++
   const copy = {
     ...d,
-    id: 'd' + (copySeq++),
+    id,
     name: d.name + ' 副本',
     status: '编排中',
     creator: currentAccount.value?.name || d.creator,
@@ -96,24 +160,44 @@ export function duplicateDance(d) {
     // 不然改副本的动作序列会连带把原版本的也改了。
     actions: (d.actions || []).map(a => ({ ...a })),
     musicClips: (d.musicClips || []).map(c => ({ ...c })),
+    operationLogs: [],
   }
+  recordOperation(copy,'复制舞蹈',`来源：${d.name}`)
   dances.unshift(copy)
   return copy
 }
 
 export function removeDance(id) {
   const idx = dances.findIndex(d => d.id === id)
-  if (idx >= 0) { dances.splice(idx, 1); return true }
+  if (idx >= 0) {
+    const next = new Map(savedArrangements)
+    const removed = { id, deleted:true }
+    next.set(id, removed)
+    try { localStorage.setItem(arrangementStorage, JSON.stringify([...next.values()])) }
+    catch { return false }
+    savedArrangements.set(id, removed)
+    dances.splice(idx, 1)
+    return true
+  }
   return false
 }
 
 let createSeq = 100
+function nextDanceName() {
+  const largest=dances.reduce((max,d)=>{
+    const match=/^新建舞蹈-(\d+)$/.exec(d.name || '')
+    return match ? Math.max(max,Number(match[1])) : max
+  },0)
+  return `新建舞蹈-${String(largest+1).padStart(2,'0')}`
+}
 // 节目编排页"＋新建舞蹈"（嵌套编辑入口）用：跟 duplicateDance 一样是新建一条独立记录，
 // 只是没有拷贝来源，时长在打开的工作台里编排完保存时才会被写回（见 DanceWorkbench 的 danceId/embedded 模式）。
 export function createDance(name) {
+  let id='dn'+createSeq++
+  while(findDance(id) || savedArrangements.has(id))id='dn'+createSeq++
   const d = {
-    id: 'dn' + (createSeq++),
-    name: name || '未命名舞蹈',
+    id,
+    name: String(name || '').trim() || nextDanceName(),
     music: '',
     duration: 0,
     status: '编排中',
@@ -123,7 +207,22 @@ export function createDance(name) {
     openEdit: false,
     actions: [],
     musicClips: [],
+    operationLogs: [],
   }
+  recordOperation(d,'创建舞蹈','建立私有草稿')
   dances.unshift(d)
   return d
+}
+
+// A browser refresh can retain a draft URL after the in-memory demo store has reset.
+export function ensureDance(id) {
+  const existing=findDance(id)
+  if(existing)return existing
+  if(savedArrangements.get(id)?.deleted)return null
+  const match=/^dn(\d+)$/.exec(String(id))
+  if(!match)return null
+  const draft=createDance()
+  draft.id=String(id)
+  createSeq=Math.max(createSeq,Number(match[1])+1)
+  return draft
 }

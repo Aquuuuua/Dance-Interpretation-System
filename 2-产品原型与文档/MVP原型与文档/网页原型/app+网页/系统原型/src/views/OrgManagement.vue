@@ -731,7 +731,7 @@ function confirmAssign() {
 .org-panel { display: flex; flex-direction: column; gap: 0; }
 .org-list { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 10px; }
 .org-item {
-  padding: 9px 10px; border-radius: 8px; border: 1px solid transparent; cursor: pointer;
+  padding: 9px 10px; border-radius: var(--ui-radius, 4px); border: 1px solid transparent; cursor: pointer;
   transition: background .15s ease, border-color .15s ease;
 }
 .org-item:hover { background: var(--panel-2); }
@@ -747,12 +747,12 @@ function confirmAssign() {
 .create-btn { margin-left: auto; flex-shrink: 0; }
 .tag-chips { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .dash { color: var(--text-faint); }
-.checks { display: flex; flex-direction: column; gap: 8px; padding: 9px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel-2); }
+.checks { display: flex; flex-direction: column; gap: 8px; padding: 9px 10px; border: 1px solid var(--border); border-radius: var(--ui-radius, 4px); background: var(--panel-2); }
 .checks label { margin: 0; color: var(--text-dim); font-size: 13px; display: flex; align-items: center; gap: 6px; }
 .assign-checks { max-height: 280px; overflow-y: auto; }
 .search {
   width: 260px; max-width: 44vw; background: var(--panel-2); border: 1px solid var(--border);
-  color: var(--text); border-radius: 7px; padding: 8px 10px; font-size: 13px;
+  color: var(--text); border-radius: var(--ui-radius, 4px); padding: 8px 10px; font-size: 13px;
 }
 .search:focus { outline: none; border-color: var(--accent); }
 .table-wrap { padding: 0 16px 14px; overflow-x: auto; }
@@ -764,18 +764,18 @@ table.datatable { min-width: 900px; table-layout: fixed; }
 .danger-note { margin: 0; color: var(--text-dim); line-height: 1.6; }
 .status-select {
   background: var(--panel-2); border: 1px solid var(--border); color: var(--text);
-  border-radius: 7px; padding: 8px 10px; font-size: 13px;
+  border-radius: var(--ui-radius, 4px); padding: 8px 10px; font-size: 13px;
 }
 .status-select:focus { outline: none; border-color: var(--accent); }
 .row-more { position: relative; }
 .more-trigger { padding: 4px 8px; }
 .more-menu {
   position: absolute; top: calc(100% + 4px); right: 0; z-index: 20; min-width: 100px;
-  background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow);
+  background: var(--panel); border: 1px solid var(--border); border-radius: var(--ui-radius, 4px); box-shadow: var(--shadow);
   display: flex; flex-direction: column; padding: 4px; gap: 2px;
 }
 .more-menu button {
-  text-align: left; padding: 7px 10px; border-radius: 6px; font-size: 12.5px; color: var(--text-dim); background: transparent; border: 0;
+  text-align: left; padding: 7px 10px; border-radius: var(--ui-radius, 4px); font-size: 12.5px; color: var(--text-dim); background: transparent; border: 0;
 }
 .more-menu button:hover { background: var(--panel-2); color: var(--text); }
 .detail-rows { display: flex; flex-direction: column; gap: 12px; }
@@ -792,14 +792,14 @@ table.datatable { min-width: 900px; table-layout: fixed; }
 .role-list-panel { display: flex; flex-direction: column; gap: 10px; }
 .role-search { width: 100%; max-width: none; }
 .role-list { display: flex; flex-direction: column; gap: 6px; margin: 0; max-height: 560px; overflow-y: auto; }
-.role-item { padding: 9px 10px; border-radius: 8px; border: 1px solid transparent; cursor: pointer; }
+.role-item { padding: 9px 10px; border-radius: var(--ui-radius, 4px); border: 1px solid transparent; cursor: pointer; }
 .role-item:hover { background: var(--panel-2); }
 .role-item.active { background: var(--accent-soft); border-color: var(--blue-line, var(--accent)); }
 .role-name-row { display: flex; align-items: center; gap: 6px; }
 .role-name { font-size: 13px; font-weight: 760; color: var(--text); }
 .role-code { margin-top: 2px; font-size: 11px; color: var(--text-faint); }
 .role-detail-panel { display: flex; flex-direction: column; gap: 4px; }
-.perm-tree { display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; background: var(--panel-2); margin-top: 6px; }
+.perm-tree { display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--border); border-radius: var(--ui-radius, 4px); padding: 10px 12px; background: var(--panel-2); margin-top: 6px; }
 .perm-menu + .perm-menu { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--border); }
 .perm-row { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text-dim); padding: 3px 0; }
 .perm-row.menu-row { font-weight: 700; color: var(--text); }

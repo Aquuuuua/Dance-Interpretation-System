@@ -4,7 +4,7 @@ html, body, #app { height: 100%; }
 
 /* 舞蹈处理状态徽标：Web 舞蹈库、节目编排舞蹈库与轨道方案按钮共用，App 原型保持同一套配色。 */
 .status-badge {
-  display:inline-block; width:auto; align-self:flex-start; max-width:100%; margin:4px 0 2px; padding:2px 8px; border:1px solid transparent; border-radius:999px;
+  display:inline-block; width:auto; align-self:flex-start; max-width:100%; margin:4px 0 2px; padding:2px 8px; border:1px solid transparent; border-radius:var(--ui-radius, 4px);
   font-size:11px; font-weight:600; line-height:1.6; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:pointer;
 }
 .status-badge.tone-draft { background:#f1f3f5; color:#6b7280; border-color:#e2e5e9; }

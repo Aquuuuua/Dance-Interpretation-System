@@ -8,6 +8,7 @@ export const MENU_TREE = [
     key: 'actions', name: '动作上传与处理', permKey: 'actions:view',
     children: [
       { key: 'actions:create', name: '新增（上传原始数据）', permKey: 'actions:create' },
+      { key: 'actions:generate', name: 'AI 生成动作', permKey: 'actions:generate' },
       { key: 'actions:update', name: '修改（清洗/标注/启用禁用）', permKey: 'actions:update' },
       { key: 'actions:delete', name: '删除', permKey: 'actions:delete' },
     ],
@@ -70,13 +71,14 @@ export const roles = reactive([
   },
   {
     id: 'r-action', code: 'action_data', name: '数据专员', dataScope: 'org',
-    menuIds: ['actions:view', 'actions:create', 'actions:update', 'actions:delete', 'maps:view', 'maps:upload', 'maps:delete'],
+    menuIds: ['actions:view', 'actions:create', 'actions:generate', 'actions:update', 'actions:delete', 'maps:view', 'maps:upload', 'maps:delete'],
     builtin: false, remark: '生产/维护动作库原始数据、上传处理场地地图',
   },
   {
     id: 'r-choreograph', code: 'choreograph', name: '编排专员', dataScope: 'org',
     menuIds: [
       'dance:view', 'dance:create', 'dance:update', 'dance:duplicate', 'dance:delete',
+      'actions:generate',
       'programs:view', 'programs:create', 'programs:update', 'programs:duplicate', 'programs:delete',
       'maps:view',
     ],

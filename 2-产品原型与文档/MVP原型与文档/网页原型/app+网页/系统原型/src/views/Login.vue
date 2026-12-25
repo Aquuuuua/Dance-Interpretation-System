@@ -75,11 +75,11 @@ function submit() {
 }
 .login-card {
   width: 420px; max-width: 100%; background: var(--panel); border: 1px solid var(--border);
-  border-radius: 14px; box-shadow: var(--shadow); padding: 24px;
+  border-radius: var(--ui-radius, 4px); box-shadow: var(--shadow); padding: 24px;
 }
 .login-brand { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
 .login-brand .brandmark {
-  width: 34px; height: 34px; border-radius: 9px; flex-shrink: 0;
+  width: 34px; height: 34px; border-radius: var(--ui-radius, 4px); flex-shrink: 0;
   display:flex; align-items:center; justify-content:center;
   background: var(--accent); color: #fff; font-size: 15px; font-weight: 800;
 }
@@ -89,7 +89,7 @@ function submit() {
 .account-groups { max-height: 260px; overflow-y: auto; margin-bottom: 14px; display: flex; flex-direction: column; gap: 10px; }
 .group-label { font-size: 11px; font-weight: 700; color: var(--text-faint); margin-bottom: 4px; }
 .account-row {
-  display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px;
+  display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: var(--ui-radius, 4px);
   border: 1px solid var(--border); margin-bottom: 5px; cursor: pointer; transition: background .15s ease, border-color .15s ease;
 }
 .account-row:hover { background: var(--panel-2); }

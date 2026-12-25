@@ -1,16 +1,80 @@
 <script setup>
-import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, onDeactivated, nextTick } from 'vue'
+import { useWorkspaceTabState } from '../../lib/workspaceTabs'
+import MaterialPreview from '../../components/MaterialPreview.vue'
+import { musicUsageLabel, matchesSearch } from '../../lib/materialUsage'
+import FloatingMaterialPreview from '../../components/FloatingMaterialPreview.vue'
+import EditorToolIcon from '../../components/EditorToolIcon.vue'
+import { stepTimelineFrame, timelineTime, timelineViewportDuration } from '../../lib/timelineFrame'
+import { mountPausedTrackSplit } from '../../lib/pausedTrackSplit'
+import { mountMusicSourceUsage } from '../../lib/musicSourceUsage'
+import { mountSourceRangeAdd } from '../../lib/sourceRangeAdd'
+import { mountAdaptiveEditorToolbar } from '../../lib/adaptiveEditorToolbar'
+import { mountTransitionHoverAction } from '../../lib/transitionHoverAction'
+import { bindMusicSourceSelection } from '../../lib/musicSourceSelection'
+import EditorNameField from '../../components/EditorNameField.vue'
+import { useTrackHeightFit } from '../../lib/useTrackHeightFit'
+import { mountActionFrameStrip } from '../../lib/actionFrameStrip'
+import { MOTION_BACKEND, MOTION_ASSET_BASE } from '../../lib/motionBackend'
+import { materialTrackColor } from '../../lib/materialTrackColor'
+import { musicSectionColor } from '../../lib/musicSectionColor'
+import { bindDanceTimelineNavigator } from '../../lib/danceTimelineNavigator'
+import { mountEditorSidebar } from '../../lib/editorSidebar'
+import { closestNonOverlappingShift } from '../../lib/timelinePlacement'
+import MaterialLibrarySort from '../../components/MaterialLibrarySort.vue'
+import { humanActions, robotActions } from '../../lib/actionStore'
+import { currentAccount } from '../../lib/authStore'
+import PreviewWindow from '../../components/PreviewWindow.vue'
+import PreviewArea from '../../components/PreviewArea.vue'
+import AutoPlayToggle from '../../components/AutoPlayToggle.vue'
+import AddedMaterialList from '../../components/AddedMaterialList.vue'
+import RobotModelIllustration from '../../components/RobotModelIllustration.vue'
+import RobotStagePreview from '../../components/RobotStagePreview.vue'
+import RetargetRefinementPanel from '../../components/RetargetRefinementPanel.vue'
+import RetargetRefinementTrack from '../../components/RetargetRefinementTrack.vue'
+import { refinementBounds, frameSeconds, clampRefinementTransitions, isAdaptEnabled, refinedPose, refinementFrame, REFINEMENT_JOINTS } from '../../lib/retargetRefinement'
+import { useRetargetRefinement } from '../../lib/useRetargetRefinement'
+import { mountEditorCardPreviews } from '../../lib/editorCardPreviews'
 import { useRouter } from 'vue-router'
 import * as THREE from 'three'
 import { BVHLoader } from 'three/examples/jsm/loaders/BVHLoader.js'
 import { toast, startSkeletonPreview } from '../../lib/proto'
 import { MUSIC_LIBRARY } from '../../lib/musicLibraryStore'
 import { buildBeatGrid } from '../../lib/beatGrid'
-import { findDance } from '../../lib/danceStore'
+import { findDance, saveDanceArrangement } from '../../lib/danceStore'
+import RecordMetadata from '../../components/RecordMetadata.vue'
+import WorkflowSteps from '../../components/WorkflowSteps.vue'
+import { recordOperation } from '../../lib/operationLog'
 import { publishExecutionResult, availableResults, currentResult, versionNum, resultLabel, METHOD_LABELS } from '../../lib/executionStore'
 
 const router = useRouter()
 const root = ref(null)
+const workspaceTab = useWorkspaceTabState()
+onDeactivated(() => { root.value?.__pauseWorkspace?.() })
+const previewWindow = ref(null)
+const addedActions = ref([])
+let selectAddedAction = () => {}, removeAddedAction = () => {}
+let previewAddedAction = () => {}, favoriteAddedAction = () => {}, addAddedAction = () => {}
+const selectedMaterial = ref(null)
+const largeMaterialPreview = ref(false)
+const poolAutoPlay = ref(false)
+const materialSort=ref('createdAt'), materialSortDescending=ref(true)
+const poolFavoritesOnly = ref(false)
+const materialDockTarget = 'dance-material-dock-' + Math.random().toString(36).slice(2)
+const materialSplitTarget = materialDockTarget + '-split'
+async function highlightActionLibrary() {
+  activeRightTab.value = 'pool'
+  await nextTick()
+  const panel = root.value?.querySelector('#atomicPoolPanel')
+  if (!panel) return
+  panel.scrollIntoView({ behavior:'smooth', block:'nearest', inline:'nearest' })
+  panel.getAnimations().forEach(animation => animation.cancel())
+  panel.animate([
+    { outline:'2px solid transparent', outlineOffset:'-2px' },
+    { outline:'2px solid #f26b3a', outlineOffset:'-2px', backgroundColor:'#fff4ed' },
+    { outline:'2px solid transparent', outlineOffset:'-2px' }
+  ], { duration:900, iterations:2 })
+}
 
 // 嵌套编辑模式：从节目编排页"＋新建舞蹈"/卡片"✎ 编辑"点进来时会传 danceId + embedded=true——
 // 这时顶部多一条返回条，保存时除了原有的"确认保存"提示，还要把名称/时长写回 danceStore 那条真实记录，
@@ -21,14 +85,33 @@ const props = defineProps({
   embedded: { type: Boolean, default: false },
 })
 const emit = defineEmits(['close'])
-const BACKEND = 'http://localhost:8010'
-const ASSET_BASE = BACKEND + '/bvh'
+const BACKEND = MOTION_BACKEND
+const ASSET_BASE = MOTION_ASSET_BASE
 
 let cleanupFns = []
 
 // ---- 右侧：动作序列摘要（由时间轴逻辑同步） ----
 const actionCount = ref(0)
+const pendingTransitionCount = ref(0)
+const transitionPairCount = ref(0)
+const transitionBusy = ref(false)
 const totalDur = ref(0)
+const arrangementInfo = reactive({ actionEnd:0, uniqueActions:0, musicEnd:0, musicCount:0, musicNames:[], musicUsed:0, musicTempos:[], musicRows:[] })
+function musicSourceTime(seconds) {
+  const value = Math.max(0, Number(seconds) || 0)
+  return `${Math.floor(value / 60)}:${(value % 60).toFixed(1).padStart(4, '0')}`
+}
+const musicTailAlignment = computed(() => {
+  if (!actionCount.value) return '添加动作后可比较'
+  const delta = arrangementInfo.musicEnd - arrangementInfo.actionEnd
+  if (Math.abs(delta) < 0.05) return '音乐与动作同时结束'
+  return delta > 0 ? '音乐晚结束 ' + delta.toFixed(1) + ' 秒' : '音乐提前结束 ' + (-delta).toFixed(1) + ' 秒'
+})
+const arrangementDuration = computed(() => Math.max(arrangementInfo.actionEnd, arrangementInfo.musicEnd))
+function summaryTime(seconds) {
+  const tenths = Math.round(Math.max(0, seconds) * 10)
+  return Math.floor(tenths / 600) + ':' + String(Math.floor(tenths / 10) % 60).padStart(2, '0') + '.' + tenths % 10
+}
 const danceSpaceRequirement = computed(() => {
   const rec = props.danceId ? findDance(props.danceId) : null
   if (rec?.spaceRequirement) return rec.spaceRequirement
@@ -55,24 +138,42 @@ const showSaveModal = ref(false)
 // 时间轴/重定向/训练这些命令式代码里的改动太多太散，没法逐个精确追踪"脏了没"，这里只用改名字
 // 做一个够用的代理信号，不是真的监听了每一处修改。
 const isSaved = ref(false)
-watch(seqNameModel, () => { isSaved.value = false })
+const arrangementStatus = computed(() => staleNotice.value ? '待更新' : retargeting.value ? '重定向中' : retargeted.value ? '已重定向' : actionCount.value ? '编排中' : '待编排')
+defineExpose({ doSave, isSaved, arrangementStatus })
+watch(seqNameModel, () => { isSaved.value = false; workspaceTab.markDirty(); workspaceTab.setTitle(seqNameModel.value) })
 function doSave() {
   showSaveModal.value = true
 }
 function confirmSaveModal() {
   showSaveModal.value = false
   isSaved.value = true
+  workspaceTab.markSaved()
   if (props.danceId) {
     const rec = findDance(props.danceId)
     if (rec) {
-      rec.name = seqNameModel.value.trim() || rec.name
-      rec.spaceRequirement = { ...danceSpaceRequirement.value }
-      // 时间轴这套动作序列目前是纯前端 mock 状态，不会按 danceId 预加载"这支舞蹈原本已经编排
-      // 到哪了"——编辑一支已经产出、已有真实时长的老舞蹈，进来时序列是空的很正常。这里只在这次
-      // 编辑真的往序列里加过动作（totalDur>0）时才回写时长，避免空序列保存把老舞蹈的时长清零。
-      if (totalDur.value > 0) rec.duration = totalDur.value
-      // 音乐片段（含串烧）一并存回舞蹈记录。没进过音乐轨道、也没有旧数据时就是空数组，不会把老舞蹈预置的音乐清掉。
-      if (root.value && root.value.__getMusicClips) rec.musicClips = root.value.__getMusicClips()
+      const arrangement = root.value?.__getRefinementArrangement?.()
+      if (!arrangement) return
+      const musicClips = root.value.__getMusicClips()
+      const musicIds = [...new Set(musicClips.map(clip => 'm' + clip.musicIndex))]
+      try {
+        saveDanceArrangement(rec, {
+          name: seqNameModel.value.trim() || rec.name,
+          spaceRequirement: { ...danceSpaceRequirement.value },
+          duration: arrangementDuration.value,
+          actions: arrangement.actions,
+          transitions: arrangement.transitions,
+          musicClips,
+          music: musicUsageLabel(musicIds),
+          segments: musicClips.length,
+          savedArrangementRevision: sourceRevision.value,
+        })
+      } catch {
+        isSaved.value = false
+        workspaceTab.markDirty()
+        toast('无法保存舞蹈编排，请检查浏览器存储后重试')
+        return
+      }
+      recordOperation(rec, '保存舞蹈编排', `${rec.actions?.length || 0} 段动作 · ${Number(rec.duration || 0).toFixed(1)} 秒`)
     }
   }
   toast('已保存：' + (seqNameModel.value.trim() || '未命名序列'))
@@ -80,12 +181,33 @@ function confirmSaveModal() {
 
 // 真机测试只在 App 端进行，网页工作台到"处理与审核"为止。
 const rightTabs = [
-  { key: 'pool', label: '动作库' },
+  { key: 'pool', label: '舞蹈编排' },
   { key: 'retarget', label: '重定向' },
-  { key: 'train', label: '处理 · 仿真' },
+  { key: 'train', label: '训练仿真' },
 ]
 const activeRightTab = ref('pool')
+const editingLocked = computed(()=>activeRightTab.value !== 'pool')
+// Keep runtime sidebar classes intact when switching workflow steps.
+watch([root,editingLocked],([el,locked])=>el?.classList.toggle('workflow-readonly',locked),{flush:'post'})
+useTrackHeightFit(root, { alignSidebar: true, forceFit: editingLocked })
+const timelineTimeValue = ref(0)
+const timelinePlaying = ref(false)
+function seekSharedTimeline(time){root.value?.__seekTimeline?.(time)}
+function playSharedTimeline(){if(!stagePrerequisite.value)root.value?.__playTimeline?.()}
+function pauseSharedTimeline(){root.value?.__pauseWorkspace?.()}
+function focusWorkflowPreview(tab) {
+  root.value?.__pauseWorkspace?.()
+  if(tab!=='pool')previewWindow.value?.dock()
+  const preview=tab==='retarget'?'retarget':tab==='train'?'sim':'main'
+  focusedPreview.value=preview
+  if(preview==='main')nextTick(()=>seekSharedTimeline(timelineTimeValue.value))
+}
+function selectWorkflowStep(tab) {
+  if(activeRightTab.value===tab)focusWorkflowPreview(tab)
+  else activeRightTab.value=tab
+}
 watch(activeRightTab, (tab) => {
+  focusWorkflowPreview(tab)
   if (tab !== 'train') return
   nextTick(drawTrainCurve)
   if (!focusedSimRunId.value && simRuns.value.length) nextTick(() => focusSimRun(simRuns.value[simRuns.value.length - 1].id))
@@ -107,8 +229,10 @@ const historyKey = 'performance-processing-history-' + props.danceId
 let savedHistory = {}
 try { savedHistory = JSON.parse(localStorage.getItem(historyKey) || '{}') } catch { /* 保留原型可打开 */ }
 // 编排版本取处理历史与已有结果里的最大值。
-const sourceRevision = ref(Math.max(savedHistory.sourceRevision || 1, ...availableResults(props.danceId).map(r => r.sourceRevision || 1), ...(savedHistory.trainRuns || []).map(t => t.sourceRevision || 1)))
+const sourceRevision = ref(Math.max(savedHistory.sourceRevision || 1, findDance(props.danceId)?.savedArrangementRevision || 1, ...availableResults(props.danceId).map(r => r.sourceRevision || 1), ...(savedHistory.trainRuns || []).map(t => t.sourceRevision || 1)))
 const processingMethod = ref('reinforcement')
+let refinementArrangement = savedHistory.refinementArrangement?.sourceRevision === sourceRevision.value
+  ? savedHistory.refinementArrangement : null
 // 动作跟踪不逐支训练，统一用通用跟踪策略；这里只作为结果的来源说明，不提供选项。
 const TRACKING_POLICY = '通用跟踪策略'
 const publishedResults = computed(() => availableResults(props.danceId))
@@ -116,12 +240,235 @@ const publishedResults = computed(() => availableResults(props.danceId))
 // 仿真跑之前用 selectedTrainRunId 选"基于哪次训练结果（或不训练）"，重定向机型直接复用上面已有的
 // retargetModel/robotModels（切换机型不再清空下游历史，只影响接下来新跑的训练/仿真挂在哪个机型名下）。
 const retargetRuns = ref(savedHistory.retargetRuns || [])
+function currentRetarget(model) {
+  return retargetRuns.value.findLast(run => run.model === model && run.sourceRevision === sourceRevision.value)
+}
+function hasCurrentRetarget(model) {
+  return !!currentRetarget(model)
+}
+const activeRetargetRun = computed(() => currentRetarget(retargetModel.value))
+const refinementDuration = computed(() => arrangementInfo.actionEnd)
+const refinementScale = computed(() => timelineViewportDuration(arrangementDuration.value))
+const refinement = useRetargetRefinement({
+  run: activeRetargetRun, time: timelineTimeValue, duration: refinementDuration,
+  danceId: () => props.danceId, seek: seekSharedTimeline, pause: pauseSharedTimeline,
+})
+const {
+  opened: refinementOpen, mirror: refinementMirror,
+  selectedJoint: refinementJoint, selected: refinementSelected, frameEdit: refinementFrameEdit,
+  lastFrame: refinementLastFrame, currentFrame: refinementCurrentFrame, edits: refinementEdits,
+  needsSave: refinementDirty, pose: refinementPose,
+  transition: refinementTransition, canUndo: refinementCanUndo, canRedo: refinementCanRedo,
+  adapt: refinementAdapt, adaptActive: refinementAdaptActive, adaptRange: refinementAdaptRange, adaptOverflow: refinementAdaptOverflow,
+} = refinement
+const refinementEndEffectorLinked = ref(true)
+const retargetStage = ref(null)
+const currentRefinementContacts = ref([])
+const refinementCollisionFrame = ref(null)
+const refinementCollisionBlocked = computed(() => currentRefinementContacts.value.length > 0 || refinementCollisionFrame.value !== null)
+const previewSplit = ref(null)
+const refinementPreviewMinHeight = ref(0)
+let refinementPreviewWidth = 0
+function fitRefinementPreview(size) {
+  if (!size || !previewSplit.value) {
+    refinementPreviewMinHeight.value = 0
+    refinementPreviewWidth = 0
+    return
+  }
+  const overflow = size.requiredHeight - size.viewportHeight
+  const minHeight = overflow > 0 ? previewSplit.value.offsetHeight + overflow : 0
+  // Keep the robot steady when selecting a joint switches to a shorter control group.
+  refinementPreviewMinHeight.value = size.viewportWidth === refinementPreviewWidth
+    ? Math.max(refinementPreviewMinHeight.value, minHeight)
+    : minHeight
+  refinementPreviewWidth = size.viewportWidth
+}
+const appliedRefinementEdits = computed(() => refinementEdits.value.filter(edit => edit.type !== 'adapt' || isAdaptEnabled(edit)))
+const showRefinementMarks = computed(() => activeRightTab.value !== 'train' && appliedRefinementEdits.value.length > 0)
+const refiningPose = computed(() => refinementOpen.value && activeRightTab.value === 'retarget' &&
+  focusedPreview.value === 'retarget' &&
+  retargetModel.value === 'G1' && !!activeRetargetRun.value)
+watch(refiningPose, open => { if (!open) fitRefinementPreview(null) })
+watch(refinementAdaptActive, enabled => { if (!enabled) fitRefinementPreview(null) })
+
+const refinementCheckKey = computed(() => JSON.stringify([
+  activeRetargetRun.value?.id, refinementLastFrame.value, refinementEdits.value,
+]))
+const refinementCheckResult = ref(null)
+const refinementChecking = ref(false)
+const refinementCheckReady = computed(() => refinementDuration.value > 0 && !!retargetStage.value?.poseEditorReady)
+const refinementCheck = computed(() => {
+  if (refinementChecking.value) return { status: 'checking', message: '正在逐帧检查整段动作…' }
+  const result = refinementCheckResult.value
+  if (!result || result.runId !== activeRetargetRun.value?.id) return null
+  return result.key === refinementCheckKey.value ? result : { status: 'stale', message: '动作已修改，请重新检查' }
+})
+let refinementCheckRequest = null
+function cancelRefinementCheck() {
+  if (refinementCheckRequest !== null) cancelAnimationFrame(refinementCheckRequest)
+  refinementCheckRequest = null
+  refinementChecking.value = false
+}
+watch([refinementCheckKey, refiningPose], cancelRefinementCheck)
+onDeactivated(cancelRefinementCheck)
+onBeforeUnmount(cancelRefinementCheck)
+
+function checkRefinement() {
+  if (!refiningPose.value || !refinementCheckReady.value || refinementChecking.value) return
+  refinement.endGesture()
+  pauseSharedTimeline()
+  const key = refinementCheckKey.value
+  const runId = activeRetargetRun.value.id
+  const lastFrame = refinementLastFrame.value
+  const edits = JSON.parse(JSON.stringify(refinementEdits.value))
+  const joints = Object.values(REFINEMENT_JOINTS)
+  let frame = 0
+  let issue = null
+  refinementChecking.value = true
+
+  function* samples(deadline) {
+    while (frame <= lastFrame) {
+      const sampleFrame = frame++
+      const pose = refinedPose(props.danceId, frameSeconds(sampleFrame), edits, lastFrame)
+      const joint = joints.find(({ id, min, max }) => pose[id] < min - 1e-6 || pose[id] > max + 1e-6)
+      if (joint) {
+        issue = { frame: sampleFrame, jointId: joint.id, message: `${joint.label}超出限位` }
+        return
+      }
+      yield { frame: sampleFrame, pose }
+      if (performance.now() >= deadline) return
+    }
+  }
+
+  function scan() {
+    const stage = retargetStage.value
+    if (!refiningPose.value || !stage?.poseEditorReady || key !== refinementCheckKey.value) {
+      cancelRefinementCheck()
+      return
+    }
+    const collisionFrame = stage.firstCollision(samples(performance.now() + 6))
+    if (collisionFrame !== null) issue = { frame: collisionFrame, message: '发现疑似自碰撞' }
+    if (!issue && frame <= lastFrame) {
+      refinementCheckRequest = requestAnimationFrame(scan)
+      return
+    }
+    refinementCheckResult.value = issue
+      ? { ...issue, key, runId, status: 'issue' }
+      : { key, runId, status: 'clear', message: '整段未发现超限或疑似自碰撞' }
+    cancelRefinementCheck()
+  }
+  refinementCheckRequest = requestAnimationFrame(scan)
+}
+
+function locateRefinementIssue() {
+  const result = refinementCheck.value
+  if (result?.status !== 'issue') return
+  pauseSharedTimeline()
+  seekSharedTimeline(frameSeconds(result.frame))
+  if (result.jointId) refinement.setJoint(REFINEMENT_JOINTS[result.jointId])
+}
+watch(activeRightTab, tab => {
+  if (tab !== 'retarget') refinement.endGesture()
+})
+function openRetargetRefinement(model, edit = null) {
+  if (model !== 'G1' || !currentRetarget(model) || retargeting.value || pendingTransitionCount.value || transitionBusy.value) return
+  if (refiningPose.value && retargetModel.value === model && !edit) {
+    refinement.endGesture()
+    refinementOpen.value = false
+    return
+  }
+  pauseSharedTimeline()
+  selectRetargetModel(model)
+  activeRightTab.value = 'retarget'
+  previewWindow.value?.dock()
+  focusedPreview.value = 'retarget'
+  refinement.open()
+  if (edit) refinement.jump(edit)
+  else if (timelineTimeValue.value > refinementDuration.value) seekSharedTimeline(refinementDuration.value)
+}
+function selectTimelineAdaptRange(id) {
+  if (!refiningPose.value) openRetargetRefinement(retargetModel.value)
+  refinement.selectAdaptRange(id)
+}
+function* collisionSamples(includeTransitions) {
+  const edits = appliedRefinementEdits.value
+  const lastFrame = refinementLastFrame.value
+  const previousCollision = refinementCollisionFrame.value
+  const frames = new Set()
+  if (includeTransitions) yield { frame: refinementCurrentFrame.value, pose: refinementPose.value }
+  for (const edit of edits) {
+    const { start, end } = refinementBounds(edit, lastFrame, edits)
+    if (includeTransitions) {
+      for (let frame = start; frame <= end; frame++) frames.add(frame)
+    } else {
+      if (edit.type === 'frame') frames.add(edit.frame)
+      else {
+        frames.add(start)
+        frames.add(end)
+      }
+      if (previousCollision !== null && previousCollision >= start && previousCollision <= end) frames.add(previousCollision)
+    }
+  }
+  for (const frame of frames) {
+    yield { frame, pose: refinedPose(props.danceId, frameSeconds(frame), edits, lastFrame) }
+  }
+}
+function validateRefinementDraft() {
+  if (!refiningPose.value) {
+    currentRefinementContacts.value = []
+    refinementCollisionFrame.value = null
+    return
+  }
+  refinementCollisionFrame.value = retargetStage.value?.firstCollision(collisionSamples(false)) ?? null
+}
+watch([refiningPose, refinementEdits], validateRefinementDraft, { flush:'post', deep:true })
+function saveRetargetRefinement() {
+  const run = activeRetargetRun.value
+  if (!run || !refinementOpen.value || !root.value?.__getRefinementArrangement) return
+  refinement.endGesture()
+  if (!refinementDirty.value || refinementCollisionBlocked.value) return
+  refinementCollisionFrame.value = retargetStage.value?.firstCollision(collisionSamples(true)) ?? null
+  if (refinementCollisionFrame.value !== null) {
+    seekSharedTimeline(frameSeconds(refinementCollisionFrame.value))
+    return
+  }
+  const previous = run.refinement
+  const previousArrangement = refinementArrangement
+  refinementArrangement = { sourceRevision: sourceRevision.value, ...root.value.__getRefinementArrangement() }
+  run.refinement = { id: 'refine-' + ++runIdSeq, edits: JSON.parse(JSON.stringify(refinementEdits.value)) }
+  try {
+    persistProcessingHistory()
+  } catch {
+    run.refinement = previous
+    refinementArrangement = previousArrangement
+    toast('无法保存精修，请检查浏览器存储空间')
+    return
+  }
+  recordOperation(findDance(props.danceId), '保存重定向精修', run.model + ' · ' + run.refinement.edits.length + ' 处精修')
+  toast('精修已保存')
+}
+function refinementShortcut(event) {
+  if (!refiningPose.value || !(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing) return
+  const key = event.key.toLowerCase()
+  if (key !== 'z' && key !== 'y') return
+  const target = event.target
+  if (target !== document.body && !root.value?.contains(target)) return
+  if (target.closest?.('input:not([type=range]),textarea,select,[contenteditable=true]')) return
+  event.preventDefault()
+  refinement.historyEdit(event.shiftKey || key === 'y')
+}
+watch([retargetModel,retargetRuns,sourceRevision],()=>{
+  retargeted.value=hasCurrentRetarget(retargetModel.value)
+},{deep:true,immediate:true})
 const trainRuns = ref(savedHistory.trainRuns || [])
 const simRuns = ref(savedHistory.simRuns || [])
 const selectedTrainRunId = ref(null) // 某个 trainRun.id，决定下一次仿真基于哪次训练结果——必须先训练，不再支持跳过训练直接仿真
 const focusedSimRunId = ref(null)
+function persistProcessingHistory() {
+  localStorage.setItem(historyKey, JSON.stringify({ retargetRuns: retargetRuns.value, trainRuns: trainRuns.value, simRuns: simRuns.value, sourceRevision: sourceRevision.value, refinementArrangement }))
+}
 watch([retargetRuns, trainRuns, simRuns, sourceRevision], () => {
-  localStorage.setItem(historyKey, JSON.stringify({ retargetRuns: retargetRuns.value, trainRuns: trainRuns.value, simRuns: simRuns.value, sourceRevision: sourceRevision.value }))
+  try { persistProcessingHistory() } catch { toast('处理记录未能保存到浏览器') }
 }, { deep: true })
 
 // 示例舞蹈已有可部署结果但本机没有处理历史时，补一份对应的示例历史，演示两条路径各自走完的样子。
@@ -141,20 +488,31 @@ if (!trainRuns.value.length && !simRuns.value.length && publishedResults.value.l
 }
 
 function selectRetargetModel(k) {
+  if (retargeting.value) return
   retargetModel.value = k
+  retargeted.value = hasCurrentRetarget(k)
+}
+function previewRetargetModel(k) {
+  if (!retargetRuns.value.some(r => r.model === k)) return
+  selectRetargetModel(k)
+  focusedPreview.value = 'retarget'
 }
 function runRetarget() {
-  if (!actionCount.value || retargeting.value) return
+  if (!actionCount.value || retargeting.value || pendingTransitionCount.value || transitionBusy.value) return
+  if (refinementDirty.value) { toast('请先保存当前精修'); return }
+  const revision = sourceRevision.value
   retargeting.value = true
   setTimeout(() => {
     retargeting.value = false
+    if (revision !== sourceRevision.value) return
     retargeted.value = true
     const dance = findDance(props.danceId); if (dance && !availableResults(dance.id).length) dance.status = '重定向'
     const rm = robotModels[retargetModel.value]
-    retargetRuns.value.push({ id: ++runIdSeq, model: retargetModel.value, label: rm.label, color: rm.color })
+    retargetRuns.value.push({ id: ++runIdSeq, model: retargetModel.value, label: rm.label, color: rm.color, sourceRevision:sourceRevision.value })
+    recordOperation(findDance(props.danceId),'完成重定向',`目标机型：${retargetModel.value}`)
     requestAnimationFrame(() => {
       if (retargetSkelStop) retargetSkelStop()
-      if (retargetCanvas.value) retargetSkelStop = startSkeletonPreview(retargetCanvas.value, { color: rm.color })
+      if (retargetCanvas.value) retargetSkelStop = startSkeletonPreview(retargetCanvas.value, { theme:'auto', color: rm.color })
     })
     toast('已按 ' + rm.label + ' 生成重定向预览')
   }, 700)
@@ -287,6 +645,45 @@ const pendingSim = computed(() => laneSim.value && laneSim.value.approved !== tr
 const pendingExpired = computed(() => !!pendingSim.value && pendingSim.value.approved === null && isStaleSim(pendingSim.value))
 // 编排改过、当前组合的结果或仿真属于旧编排时，在步骤顶部提示回到重定向。
 const staleNotice = computed(() => (!!laneResult.value && isStale(laneResult.value)) || pendingExpired.value)
+function workflowStepWarning(key) {
+  if(key==='pool' && actionCount.value===0)return '尚未添加动作，舞蹈编排未开始'
+  if(key==='retarget' && !actionCount.value)return '尚未添加动作，重定向未开始'
+  if(key==='retarget' && retargeting.value)return '重定向处理中，尚未完成'
+  if(key==='retarget' && (pendingTransitionCount.value>0 || transitionBusy.value))return transitionBusy.value ? '动作过渡处理中' : `还有 ${pendingTransitionCount.value} 处动作过渡未处理`
+  if(key==='retarget' && !retargeted.value)return '尚未完成当前编排、当前机型的重定向'
+  if(key==='train' && !retargeted.value)return '请先完成当前编排、当前机型的重定向'
+  if(key==='train' && processBusy.value)return '训练仿真处理中，尚未完成'
+  if(key==='train' && (!laneSim.value || isStale(laneSim.value)))return '尚未完成当前编排、当前机型的训练仿真'
+  return ''
+}
+const workflowSteps = computed(() => rightTabs.map(tab => {
+  const warning = workflowStepWarning(tab.key)
+  return {
+    ...tab,
+    warning,
+    done: !warning && (tab.key === 'pool' && actionCount.value > 0 && activeRightTab.value !== 'pool' ||
+      tab.key === 'retarget' && retargeted.value),
+    select: () => selectWorkflowStep(tab.key),
+  }
+}))
+const stagePrerequisite=computed(()=>{
+  if(!['retarget','sim'].includes(focusedPreview.value))return null
+  if(!actionCount.value)return {title:'还没有动作',message:'从动作库添加后，再进行重定向和仿真预览',action:'去添加动作',target:'pool',selector:'#atomicPoolPanel'}
+  if(pendingTransitionCount.value>0 || transitionBusy.value)return {title:transitionBusy.value?'动作过渡处理中':'动作过渡尚未完成',message:'完成动作之间的过渡处理后，即可继续预览',action:'去处理过渡',target:'pool',selector:'#transitionToolBtn'}
+  if(focusedPreview.value==='sim' && !retargeted.value)return {title:'尚未完成重定向',message:'请先完成当前编排、当前机型的重定向',action:'去完成重定向',target:'retarget',selector:'.retarget-generate'}
+  return null
+})
+function resolveStagePrerequisite(){
+  const prerequisite=stagePrerequisite.value
+  if(!prerequisite)return
+  selectWorkflowStep(prerequisite.target)
+  nextTick(()=>{
+    const target=root.value?.querySelector(prerequisite.selector)
+    target?.scrollIntoView({block:'nearest',inline:'nearest'})
+    target?.focus({preventScroll:true})
+    target?.animate([{outline:'2px solid #f39a36',outlineOffset:'3px'},{outline:'2px solid transparent',outlineOffset:'3px'}],{duration:1400,iterations:2})
+  })
+}
 function previewSim(sim) {
   if (!sim) return
   focusSimRun(sim.id)
@@ -309,7 +706,11 @@ function runTracking(input) {
 
 function runTrain() {
   if (!retargeted.value || processBusy.value) return
-  const sourceSnapshot = JSON.parse(JSON.stringify({ ...findDance(props.danceId), actions: root.value?.__getActions?.() || [], musicClips: root.value?.__getMusicClips?.() || [], duration: totalDur.value }))
+  if (refinementDirty.value) { toast('请先保存当前精修'); return }
+  const run = activeRetargetRun.value
+  const sourceSnapshot = JSON.parse(JSON.stringify({ ...findDance(props.danceId), actions: root.value?.__getActions?.() || [],
+    musicClips: root.value?.__getMusicClips?.() || [], duration: totalDur.value,
+    retargetRunId: run?.id, retargetRefinement: run?.refinement, retargetDuration: refinementDuration.value }))
   const input = { retargetModel: retargetModel.value, method: processingMethod.value, model: trainModel.value, domainRand: domainRand.value, sourceRevision: sourceRevision.value, sourceSnapshot, duration: totalDur.value || findDance(props.danceId)?.duration || 0 }
   if (!retargetRuns.value.some(r => r.model === input.retargetModel)) { toast('请先为当前机型生成重定向结果'); return }
   if (input.method === 'tracking') { runTracking(input); return }
@@ -390,7 +791,7 @@ function openLocalSimModal() {
   showLocalSimModal.value = true
   nextTick(() => {
     if (localSimStop) { localSimStop(); localSimStop = null }
-    if (localSimCanvas.value) localSimStop = startSkeletonPreview(localSimCanvas.value, { color: robotModels[retargetModel.value].color, grid: true })
+    if (localSimCanvas.value) localSimStop = startSkeletonPreview(localSimCanvas.value, { theme:'auto', color: robotModels[retargetModel.value].color, grid: true })
   })
 }
 function closeLocalSimModal() {
@@ -451,7 +852,7 @@ function focusSimRun(id) {
   simResultText.value = run.resultText
   requestAnimationFrame(() => {
     if (simSkelStop) simSkelStop()
-    if (simCanvas.value) simSkelStop = startSkeletonPreview(simCanvas.value, { color: run.color, grid: true })
+    if (simCanvas.value) simSkelStop = startSkeletonPreview(simCanvas.value, { theme:'auto', color: run.color, grid: true })
   })
 }
 
@@ -472,6 +873,7 @@ function resetDownstream(signature) {
   // 动作序列变了：重定向清空重做；已有结果仍可用，标为旧编排。
   sourceRevision.value++
   const dance = findDance(props.danceId); if (dance && !availableResults(dance.id).length) dance.status = '编排中'
+  refinementArrangement = null
   retargetRuns.value = []
   // 内容改动创建新的处理输入，旧处理结果和已引用执行资源保留。
   selectedTrainRunId.value = null
@@ -479,7 +881,6 @@ function resetDownstream(signature) {
   if (retargetSkelStop) { retargetSkelStop(); retargetSkelStop = null }
   if (simSkelStop) { simSkelStop(); simSkelStop = null }
   focusedPreview.value = 'main' // 重定向/仿真结果被清空重来了，中间放大的画面如果还留着就是死画面，先关掉退回默认预览
-  comboSet.value = new Set() // 分屏对比里挂着的也是同一批失效结果，一起摘掉
   syncLaneSelection() // 重置后仍指向当前路径最新一条处理记录，供下一次仿真使用
 }
 
@@ -493,6 +894,18 @@ function finishAndReturn() {
 // "已确认通过·已产出"这个态基本没机会被人看到——现在改成不自动跳走：标完后留在工作台里，
 // 可以继续处理另一种方式或对比结果，再手动点底部"完成，返回舞蹈库"离开（走 finishAndReturn）。
 const focusedSimRun = computed(() => simRuns.value.find(s => s.id === focusedSimRunId.value) || null)
+const simulationRefinement = computed(() => {
+  const run = focusedSimRun.value
+  const snapshot = run?.sourceSnapshot
+  if (run?.retargetModel !== 'G1' || !snapshot?.retargetRefinement) return undefined
+  const lastFrame = refinementFrame(snapshot.retargetDuration, snapshot.retargetDuration)
+  return { lastFrame, edits: clampRefinementTransitions(snapshot.retargetRefinement.edits, lastFrame) }
+})
+const simulationRefinementPose = computed(() => {
+  if (focusedPreview.value !== 'sim' || !simulationRefinement.value) return undefined
+  const { edits, lastFrame } = simulationRefinement.value
+  return refinedPose(props.danceId, timelineTimeValue.value, edits, lastFrame)
+})
 function approveSim() {
   const run = focusedSimRun.value
   if (!run || run.approved !== null) return
@@ -506,9 +919,12 @@ function approveSim() {
   // 旧结果已被替换，对应的旧仿真记录一并移除。
   simRuns.value = simRuns.value.filter(s => s === run || !sameCombo(s))
   const dance = findDance(props.danceId); if (dance) dance.status = '可部署'
+  recordOperation(dance,'确认仿真结果',`${METHOD_LABELS[run.method]} · ${run.retargetModel} · 审核通过 · ${saved.version}`)
   toast(`已确认通过 · 当前 ${saved.version}`)
 }
 function rejectSim() {
+  const run=focusedSimRun.value
+  if(run)recordOperation(findDance(props.danceId),'确认仿真结果',`${METHOD_LABELS[run.method]} · ${run.retargetModel} · 审核未通过`)
   // 不通过就整个打回"编排中"——重定向/训练/仿真这些下游结果全部清空重来（resetDownstream 里已经
   // 会清掉 simRuns，所以不用单独给这条记录标 approved:false，反正马上就没了），
   // 不是简单退回"待训练"或"训练中"这类中间态。
@@ -516,110 +932,29 @@ function rejectSim() {
   toast('当前仿真未通过，其他处理结果和已引用版本不受影响')
 }
 
-// ---- 中间 Motion Preview 联动：参照剪辑软件"节目/参考"双标签+下划线的切换样式，做成一条常驻在
-// 预览画面顶部的标签条：点标签文字＝单独在中间查看这个来源；点标签后面的 ≡ 图标＝把这个来源加入/移出
-// 分屏对比。默认编排预览('main')一直存在，重定向/仿真的标签只在各自生成过结果后才出现，且不会因为
-// 切换右侧面板 tab 而消失——"预览窗口多一个就是多一个，留在那里"。
-// 单独查看时(comboList<2)用 startSkeletonPreview 在放大画布上重新起一份同样配色/同样是否带地面网格的
-// 渲染循环，而不是把小画布的 DOM 节点搬过来——重开一份比处理 reparent 后的尺寸/事件订阅问题简单得多，
-// 反正这只是轻量 2D mock 渲染，重开的成本可以忽略；分屏对比同理，每一格各自起一份。
-const focusedPreview = ref('main') // 'main' | 'pool' | 'retarget' | 'sim'
-const focusedCanvas = ref(null)
-let focusedSkelStop = null
-// 动作库里单独点"▶ 单独预览"看过的原子动作——每点一个新的就多留一个标签（不是覆盖掉上一个），
-// 跟"编排预览"共用同一份真实 Three.js/BVH 渲染（画布上显示的内容和顶部 editLabel 文案不同：一个是
-// 跟着播放头走的编排结果，一个是定住看某个原子动作），单看的时候一次只会显示当前 focus 的那一个——
-// 这是共用同一份真实渲染器的硬约束，做不到真的两份 BVH 同时播；但标签本身会一直留着，之前点过的
-// 随时能点回去看，也都能各自用 ≡ 加进分屏对比（分屏里每个都是各自独立的轻量 mock 循环，互不影响）。
-const poolPreviews = ref([]) // [{ key:'pool:动作名', name, bvhPath, color }]，只增不减
-const comboSet = ref(new Set()) // 被 ≡ 图标勾进"分屏对比"的来源 key 集合，>=2 个时主预览区切换成分屏网格
-const availableWindows = computed(() => {
-  const arr = [{ key: 'main', label: '编排预览' }]
-  poolPreviews.value.forEach(p => arr.push({ key: p.key, label: '动作预览：' + p.name }))
-  if (retargeted.value) arr.push({ key: 'retarget', label: '重定向预览' })
-  if (simDone.value) arr.push({ key: 'sim', label: '仿真预览' })
-  return arr
-})
-const comboList = computed(() => availableWindows.value.filter(w => comboSet.value.has(w.key)))
-function toggleCombo(key) {
-  const s = new Set(comboSet.value)
-  if (s.has(key)) {
-    s.delete(key)
-  } else {
-    if (s.size >= 4) { toast('最多同时对比 4 个预览'); return }
-    s.add(key)
-  }
-  comboSet.value = s
-}
-watch(focusedPreview, (val) => {
-  if (focusedSkelStop) { focusedSkelStop(); focusedSkelStop = null }
-  if (val === 'main' || val.startsWith('pool:')) return // 这些共用真实 BVH 画布，不是 mock 循环，不用另起
-  nextTick(() => {
-    if (!focusedCanvas.value) return
-    if (val === 'retarget') {
-      focusedSkelStop = startSkeletonPreview(focusedCanvas.value, { color: robotModels[retargetModel.value].color })
-    } else if (val === 'sim') {
-      focusedSkelStop = startSkeletonPreview(focusedCanvas.value, { color: robotModels[retargetModel.value].color, grid: true })
-    }
-  })
-})
-const comboCanvases = {}
-let comboStops = {}
-const comboPlayState = reactive({}) // 每个分屏格子各自的播放/暂停状态
-// 每格自己的进度值(0~100)，配合下面的定时器循环推进——mock 循环没有真实时长，这条纯粹是"在播放"的
-// 视觉反馈，不是可拖拽跳转的真进度条。只有该格处于播放状态时才推进，暂停了就定在原地不动。
-const comboProgress = reactive({})
-let comboProgressTimer = setInterval(() => {
-  comboList.value.forEach(w => {
-    if (comboPlayState[w.key]) comboProgress[w.key] = ((comboProgress[w.key] || 0) + 0.6) % 100
-  })
-}, 60)
-const comboAllPlaying = ref(true)
-function refreshComboLoops() {
-  Object.values(comboStops).forEach(stop => stop && stop())
-  comboStops = {}
-  Object.keys(comboPlayState).forEach(k => delete comboPlayState[k])
-  comboAllPlaying.value = true // 分屏构成一变（加入/移出一个来源），所有格子重新起播——一起从播放状态开始，简单可预期
-  if (comboList.value.length < 2) return
-  nextTick(() => {
-    comboList.value.forEach(w => {
-      const canvas = comboCanvases[w.key]
-      if (!canvas) return
-      comboPlayState[w.key] = true
-      if (w.key === 'main') comboStops[w.key] = startSkeletonPreview(canvas, { color: '#2dd6c4' })
-      else if (w.key.startsWith('pool:')) {
-        const p = poolPreviews.value.find(x => x.key === w.key)
-        if (p) comboStops[w.key] = startSkeletonPreview(canvas, { color: p.color })
-      }
-      else if (w.key === 'retarget') comboStops[w.key] = startSkeletonPreview(canvas, { color: robotModels[retargetModel.value].color })
-      else if (w.key === 'sim') comboStops[w.key] = startSkeletonPreview(canvas, { color: robotModels[retargetModel.value].color, grid: true })
-    })
-  })
-}
-watch(comboList, refreshComboLoops)
-function toggleComboPlay(key) {
-  const next = !comboPlayState[key]
-  comboPlayState[key] = next
-  if (comboStops[key]) comboStops[key].setPlaying(next)
-  comboAllPlaying.value = comboList.value.every(w => comboPlayState[w.key])
-}
-function comboPaneColor(key) {
-  if (key === 'main') return '#2dd6c4'
-  if (key === 'retarget' || key === 'sim') return robotModels[retargetModel.value].color
-  const p = poolPreviews.value.find(x => x.key === key)
-  return p ? p.color : '#8fa3bd'
-}
-function toggleComboAllPlay() {
-  const next = !comboAllPlaying.value
-  comboAllPlaying.value = next
-  comboList.value.forEach(w => {
-    comboPlayState[w.key] = next
-    if (comboStops[w.key]) comboStops[w.key].setPlaying(next)
-  })
-}
+const focusedPreview = ref('main')
+const compareOriginal = ref(false)
+const originalBvhTarget = ref(null)
+const originalBvhStatus = ref('')
+const originalBvhLoading = '加载原始 BVH…'
+const comparingOriginal = computed(() => focusedPreview.value === 'retarget' && compareOriginal.value && !stagePrerequisite.value)
+watch(comparingOriginal, comparing => {
+  if (comparing) root.value?.__refreshOriginalPreview?.()
+}, { flush:'post' })
 
 onMounted(() => {
   const el = root.value
+  cleanupFns.push(mountEditorSidebar(el))
+  let refreshPausedSplits=()=>{}
+  let syncSourceMusic=()=>{}
+  let sourceMusicExpanded=true
+  let refreshTransitionHover=()=>{}
+  let tabSignature = null
+  function trackTabChanges() {
+    const signature = JSON.stringify({ seq, musicClips, transitions })
+    if(tabSignature !== null && tabSignature !== signature) { workspaceTab.markDirty(); isSaved.value=false }
+    tabSignature=signature
+  }
   const $ = (id) => el.querySelector('#' + id)
   const $$ = (sel) => el.querySelectorAll(sel)
 
@@ -627,7 +962,27 @@ onMounted(() => {
   let onAtomicTimeUpdateCb = null
   let onAtomicLoadedCb = null
   let renderer, scene, camera, mixer, clock, currentRoot, currentHelper, currentAction
+  let previewGrid
+  function syncRealPreviewTheme() {
+    const dark=document.body.classList.contains('theme-dark')
+    if(previewGrid) {
+      previewGrid.material.vertexColors=false
+      previewGrid.material.color.set(dark ? '#33415c' : '#cbd5e1')
+      previewGrid.material.transparent=true
+      previewGrid.material.opacity=dark ? .8 : .7
+      previewGrid.material.needsUpdate=true
+    }
+    if(currentHelper) {
+      currentHelper.material.vertexColors=false
+      currentHelper.material.color.set(dark ? '#8fa9e8' : '#5877b5')
+      currentHelper.material.needsUpdate=true
+    }
+  }
+  const previewThemeObserver=new MutationObserver(syncRealPreviewTheme)
+  previewThemeObserver.observe(document.body,{attributes:true,attributeFilter:['class']})
+  cleanupFns.push(()=>previewThemeObserver.disconnect())
   let atomicPlayingFlag = true
+  let realPreviewActive = false
   let rafId = null
   function ensureScene() {
     if (renderer) return
@@ -638,7 +993,9 @@ onMounted(() => {
     camera.position.set(0, 100, 220)
     camera.lookAt(0, 60, 0)
     scene.add(new THREE.AmbientLight(0xffffff, 1.3))
-    scene.add(new THREE.GridHelper(300, 15, 0xf5a623, 0x33415c))
+    previewGrid=new THREE.GridHelper(300, 15, 0xf5a623, 0x33415c)
+    scene.add(previewGrid)
+    syncRealPreviewTheme()
     clock = new THREE.Clock()
     atomicPlayingFlag = true
     animate()
@@ -689,6 +1046,7 @@ onMounted(() => {
     scene.add(currentRoot)
     currentHelper = new THREE.SkeletonHelper(currentRoot)
     scene.add(currentHelper)
+    syncRealPreviewTheme()
   }
   function loadAtomicBvh(path, label) {
     ensureScene()
@@ -704,8 +1062,20 @@ onMounted(() => {
       frameSkeleton(currentRoot)
     }, undefined, (err) => console.error('BVH加载失败', path, err))
   }
+  let scrubSeekTime = 0, scrubBvhReady = false, scrubBvhError = ''
   function loadAtomicBvhAt(path, seekTime) {
-    ensureScene()
+    scrubSeekTime = seekTime
+    scrubBvhReady = false
+    scrubBvhError = ''
+    if (comparingOriginal.value) originalBvhStatus.value = originalBvhLoading
+    try {
+      ensureScene()
+    } catch (error) {
+      if (!comparingOriginal.value) throw error
+      scrubBvhError = '当前设备无法显示 BVH'
+      originalBvhStatus.value = scrubBvhError
+      return
+    }
     atomicPlayingFlag = false // 由时间轴播放头驱动，不自行走帧
     const gen = ++loadGen
     loader.load(path, (result) => {
@@ -713,11 +1083,20 @@ onMounted(() => {
       swapInSkeleton(result.skeleton.bones[0])
       mixer = new THREE.AnimationMixer(currentRoot)
       currentAction = mixer.clipAction(result.clip)
+      currentAction.setLoop(THREE.LoopOnce,1)
+      currentAction.clampWhenFinished=true
       currentAction.play()
-      currentAction.time = Math.max(0, Math.min(seekTime, result.clip.duration))
+      currentAction.time = Math.max(0, Math.min(scrubSeekTime, result.clip.duration))
       mixer.update(0)
       frameSkeleton(currentRoot)
-    }, undefined, (err) => console.error('BVH加载失败', path, err))
+      scrubBvhReady = true
+      if (comparingOriginal.value && originalBvhStatus.value === originalBvhLoading) originalBvhStatus.value = ''
+    }, undefined, (err) => {
+      if (gen !== loadGen) return
+      scrubBvhError = '原始 BVH 加载失败'
+      if (comparingOriginal.value && originalBvhStatus.value === originalBvhLoading) originalBvhStatus.value = scrubBvhError
+      console.error('BVH加载失败', path, err)
+    })
   }
   function setAtomicPlaying(p) { atomicPlayingFlag = p }
   const durationCache = new Map()
@@ -763,8 +1142,7 @@ onMounted(() => {
       + `<option value="${NO_MUSIC_VALUE}">不使用音乐，仅设置节拍参考（BPM）</option>`
     musicSel.value = noMusicMode ? NO_MUSIC_VALUE : (musicIdx === null ? '' : String(musicIdx))
   }
-  // 页面刚进来不默认选中任何一首歌——选定音乐留空，波形/分段/音乐片段轨道都是空的，
-  // 用户自己从下拉里选了之后才会有内容（见 musicSel 的 change 监听）。
+  // 新编排不默认选曲；已有音乐片段时恢复其原曲和选段。
   let musicIdx = null
   let trim = { start: 0, end: 20, locked: true }
   let selRange = { i0: 0, i1: 0 }
@@ -773,7 +1151,7 @@ onMounted(() => {
   let noMusicMode = false
   let manualBpm = 120
   // ---- 音乐片段轨道：不再是"选中即生效"的单一裁剪窗口，改成可以同时摆好几个独立片段——
-  // 每个片段自己的时间段模板来源(srcStart/srcEnd，拖进来那一刻就定死，不能再改时长/速率)、
+  // 每个片段自己的源音乐区间（srcStart/srcEnd 可裁剪，速率保持不变）、
   // 在轨道上的位置(start，只能左右拖动挪，且跟 Premiere 音频轨一样不能互相叠在一起)、
   // 淡入淡出时长(fadeIn/fadeOut，拖片段内侧的小圆点调，各自最长 MAX_FADE 秒)都是独立的。
   // rate 字段还在但恒为 1，纯粹是给 syncMusicToTime 之类的换算公式复用，UI 上不再提供任何
@@ -783,12 +1161,19 @@ onMounted(() => {
   // 改动轨道内容，只有真的拖进音乐片段轨道松手，才会新增一个片段。
   // 从节目编排页嵌套打开（带 danceId）时，把这支舞蹈记录里已经存着的音乐时间线载入进来；保存时再回写
   // （见顶部 confirmSaveModal），节目页据此判断舞蹈音乐和节目音乐是否对得上。
-  const savedClips = (props.danceId && findDance(props.danceId)?.musicClips) || []
+  const savedDance = findDance(props.danceId)
+  const savedClips = refinementArrangement?.musicClips || savedDance?.musicClips || []
   let musicClips = savedClips.map(c => ({ ...c }))
   let clipIdSeq = musicClips.reduce((m, c) => Math.max(m, +c.id || 0), 0) + 1
-  el.__getMusicClips = () => musicClips.map(c => ({ ...c }))
+  el.__getMusicClips = () => noMusicMode ? [] : musicClips.map(c => ({ ...c }))
   let pendingSel = []
   let selectedClipId = null
+  if(musicClips.length && musicOptions[musicClips[0].musicIndex]) {
+    const first=musicClips[0]
+    musicIdx=first.musicIndex;selectedClipId=first.id
+    trim={start:first.srcStart,end:first.srcEnd,locked:false}
+    pendingSel=[{start:first.srcStart,end:first.srcEnd}]
+  }
   function clipMusic(c) { return musicOptions[c.musicIndex] }
   function newMusicClip(srcStart, srcEnd, start) {
     const m = musicOptions[musicIdx]
@@ -899,62 +1284,9 @@ onMounted(() => {
     return arr
   }
 
-  const SEQTOOLS_COL_RESERVE = 108 // 参考后台时间轴左侧固定轨道名列宽度，播放头/网格/拖拽统一按此对齐
+  const SEQTOOLS_COL_RESERVE = 114 // 108px 标签列 + 6px 实际间隙，播放头/网格/拖拽共用。
   function fmt(sec) { sec = Math.max(0, Math.round(sec)); return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0') }
 
-  // 拖拽把一段时间范围"实例化"成音乐片段轨道上的一个独立片段：按住哪段拖（不管是波形上还没选中
-  // 的原始模板段落，还是已经在待选集合里、可能已经被拖边缘调整过的区间），落地的就是哪段——
-  // 拖拽本身就是一种"选定并提交"的操作，不要求提前左键点过；松手后会把这段区间并入 pendingSel
-  // （相邻/重叠的会自动合并），跟已经放上轨道的内容保持"这段被用过"的视觉一致。
-  function startRangeDrag(e, name, range) {
-    const startX = e.clientX, startY = e.clientY
-    let moved = false, ghost = null
-    function onMove(ev) {
-      if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) > 4) {
-        moved = true
-        ghost = document.createElement('div')
-        ghost.className = 'chip-drag-ghost'
-        ghost.textContent = name + ' · ' + fmt(range.end - range.start)
-        document.body.appendChild(ghost)
-      }
-      if (ghost) {
-        ghost.style.left = (ev.clientX + 12) + 'px'
-        ghost.style.top = (ev.clientY + 12) + 'px'
-        const laneEl = $('zoomLane')
-        const r = laneEl.getBoundingClientRect()
-        const over = ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom
-        laneEl.classList.toggle('drop-armed', over)
-      }
-    }
-    function onUp(ev) {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      if (ghost) ghost.remove()
-      $('zoomLane').classList.remove('drop-armed')
-      if (!moved) return // 没拖动过阈值，当成一次普通点击，交给上面 click 监听器处理加入待选
-      const laneEl = $('zoomLane')
-      const r = laneEl.getBoundingClientRect()
-      const over = ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom
-      if (!over) return // 松手时不在音乐片段轨道范围内，取消，不产生任何片段
-      const denom = curDenom()
-      const dur = range.end - range.start
-      let dropStart = (ev.clientX - r.left) / r.width * denom - dur / 2
-      dropStart = findNonOverlapStart(dropStart, dur) // 跟已有片段不能叠在一起，撞了就找最近的空隙
-      musicClips.push(newMusicClip(range.start, range.end, dropStart))
-      addPendingRange(range.start, range.end)
-      selectedClipId = musicClips[musicClips.length - 1].id
-      renderMusicSections()
-      renderMusicClips()
-      renderTimeRuler(); renderGridOverlay()
-      toast('已将「' + name + '」拖入音乐片段轨道')
-    }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
-  }
-  // "仅播放音乐"：跟主序列播放头(playBtn)互斥（共用同一个 <audio>，不能同时被两边控制），
-  // 播放范围只看 pendingSel——待选集合为空就当作"播放全曲"；否则按时间顺序依次播放选中的
-  // 那几段，跳过没选的间隙，播完最后一段自动停（全选/合并成一段贯穿全曲时效果自然等同于播全曲，
-  // 不需要额外判断"是不是选满了"）。
   let previewQueue = null, previewIdx = 0, previewPlaying = false
   function buildPreviewRanges() {
     if (pendingSel.length === 0) return [{ start: 0, end: musicOptions[musicIdx].duration }]
@@ -999,13 +1331,83 @@ onMounted(() => {
   }
   $('playMusicOnlyBtn').addEventListener('click', playMusicPreview)
 
-  $('toggleOverviewBtn').addEventListener('click', () => {
-    const wrap = $('overviewWrap')
-    const btn = $('toggleOverviewBtn')
-    const collapsed = wrap.style.display !== 'none'
-    wrap.style.display = collapsed ? 'none' : ''
-    btn.textContent = collapsed ? '展开 ▼' : '收起 ▲'
+  const musicPicker = $('fullSongOverviewBlock')
+  $('danceMusicTrackRow').after(musicPicker)
+  musicPicker.style.display = 'none'
+  $('zoomLane').classList.add('music-two-tier')
+  $('musicWaveformBlock').classList.add('music-source-half')
+  $('zoomLane').prepend($('musicWaveformBlock'))
+  $('musicWaveformBlock').querySelector('.track-label').textContent='原曲素材'
+  const sourceMusicSelect=$('musicSel')
+  sourceMusicSelect.style.display=''; sourceMusicSelect.classList.add('source-music-select')
+  sourceMusicSelect.setAttribute('aria-label','选择原曲音乐')
+  sourceMusicSelect.title='选择音乐，再圈选片段添加到下半行'
+  $('seqToolsCol').prepend(sourceMusicSelect)
+  $('musicWaveformBlock').querySelector('.lanehead').append($('musicSourceUsageSummary'))
+  musicPicker.querySelector('.lanehead-emphasis').append(musicPicker.querySelector('.field:has(#musicCombo)'))
+  $('toggleOverviewBtn').hidden=false
+  $('overviewWrap').style.display = ''
+  function setSourceMusicExpanded(open) {
+    sourceMusicExpanded=open
+    $('zoomLane').classList.toggle('source-collapsed',!open)
+    const button=$('musicTrackPickBtn')
+    button.innerHTML=`<svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${open ? 'm5 12 5-5 5 5' : 'm5 8 5 5 5-5'}"/></svg>`
+    button.setAttribute('aria-expanded',String(open));button.setAttribute('aria-label',open ? '收起原曲素材行' : '展开原曲素材行')
+    button.title=open ? '收起原曲素材行' : '展开原曲素材行'
+  }
+  setSourceMusicExpanded(true)
+  const toggleMusicPicker = () => {
+    const open=musicPicker.style.display==='none'
+    musicPicker.style.display=open ? '' : 'none'
+    if(open) { $('musicComboInput').focus(); openCombo() }
+    renderGridOverlay()
+  }
+  $('toggleOverviewBtn').addEventListener('click', toggleMusicPicker)
+  $('musicTrackPickBtn').addEventListener('click',()=>{setSourceMusicExpanded(!sourceMusicExpanded);renderGridOverlay()})
+  $('emptyMusicChooseBtn').addEventListener('click', () => {
+    setSourceMusicExpanded(true);musicSel.focus();musicSel.showPicker?.()
   })
+  $('emptyMusicRandomBtn').addEventListener('click', () => {
+    if (!musicOptions.length) return
+    musicSel.value = String(Math.floor(Math.random() * musicOptions.length))
+    musicSel.dispatchEvent(new Event('change'))
+    const song = musicOptions[musicIdx]
+    const sections = song.sections.filter(s => s.end > s.start)
+    const section = sections[Math.floor(Math.random() * sections.length)] || { start:0, end:Math.min(20,song.duration) }
+    trim.start=section.start; trim.end=section.end
+    pendingSel=[{ start:section.start,end:section.end }]
+    setSourceMusicExpanded(true)
+    rebuildMusicView(); syncAll(); addSourceRanges(pendingSel); renderTimeRuler(); renderGridOverlay()
+  })
+  function addSourceRanges(ranges) {
+    if(musicIdx===null || noMusicMode || !ranges.length) { toast('请先在原曲中选择片段'); return }
+    pushUndo(snapshotSeq()); stopPlayback()
+    let start=musicClipsEnd()
+    for(const range of ranges) {
+      const clip=newMusicClip(range.start,range.end,start)
+      musicClips.push(clip); selectedClipId=clip.id; start+=musicClipDur(clip)
+    }
+    renderMusicClips(); syncSourceMusic()
+  }
+  $('addPendingMusicBtn').addEventListener('click',()=>addSourceRanges(pendingSel))
+  $('musicTrackMuteBtn').addEventListener('click', () => {
+    const audio = $('musicAudioEl')
+    audio.muted = !audio.muted
+    $('musicTrackMuteBtn').querySelector('.volume-waves').style.display = audio.muted ? 'none' : ''
+    $('musicTrackMuteBtn').querySelector('.volume-muted').style.display = audio.muted ? '' : 'none'
+    $('musicTrackMuteBtn').setAttribute('aria-pressed', String(audio.muted))
+    $('musicTrackMuteBtn').title = audio.muted ? '取消静音' : '静音'
+    $('musicTrackMuteBtn').setAttribute('aria-label', audio.muted ? '取消音乐静音' : '音乐静音')
+  })
+  el.querySelector('.beat-track-scroll').before($('seqToolsCol'))
+  cleanupFns.push(bindDanceTimelineNavigator(el.querySelector('.beat-track-scroll'), $('tracksWrap'), () => { renderTimeRuler(); renderGridOverlay() }, () => refinementScale.value))
+  const previewTransport = el.querySelector('.timeline-transport')
+  previewTransport.classList.remove('timeline-transport')
+  previewTransport.classList.add('preview-transport')
+  el.querySelector('#previewColumn .window-content').appendChild(previewTransport)
+  $('seqToolsCol').insertBefore($('transitionToolBtn'),$('shortcutHelpBtn'))
+  el.querySelector('.transition-toolbar')?.remove()
+  $('seqToolsCol').appendChild(el.querySelector('.track-size-presets'))
 
   function setNoMusicMode(on) {
     noMusicMode = on
@@ -1049,13 +1451,13 @@ onMounted(() => {
     const m = musicOptions[musicIdx]
     $('musicSections').innerHTML = m.sections.map((s, i) => {
       const w = (s.end - s.start) / m.duration * 100
-      return `<div data-i="${i}" style="width:${w}%; background:${sectionTypeColor(s.name)};" title="左键：加入待选（拖拽可直接放进音乐片段轨道）">${s.name}</div>`
+      const selected=pendingSel.some(r=>r.start<s.end && r.end>s.start)
+      return `<div data-i="${i}" class="${selected ? 'is-source-selected' : ''}" style="width:${w}%; background:${sectionTypeColor(s.name)};" title="${s.name} · ${fmt(s.start)}–${fmt(s.end)}，点击选中后调整选框">${s.name}</div>`
     }).join('')
     $('musicSections').querySelectorAll('div[data-i]').forEach(div => {
       const i = +div.getAttribute('data-i')
       const sec = m.sections[i]
       div.addEventListener('click', () => { addPendingRange(sec.start, sec.end); lastClickedIdx = i; renderMusicSections() })
-      div.addEventListener('pointerdown', (e) => { if (e.button === 0) startRangeDrag(e, sec.name, { start: sec.start, end: sec.end }) })
     })
     renderPendingOverlay()
     renderSelectionStatus()
@@ -1063,6 +1465,8 @@ onMounted(() => {
   // 待选区间的浮层：每个区间一个白底卡片+左右两条粗圆角手柄，手柄能拖动自由调整这个区间的
   // 起止时间(不再锁死在模板段落的固定边界)，拖完(pointerup)统一跑一遍 mergeIntervals，
   // 调整出来跟相邻区间重叠/贴上了就自动合并成一个，不会留两个紧挨着的独立区间。
+  let pendingMoveCleanup=()=>{}
+  cleanupFns.push(()=>pendingMoveCleanup())
   function renderPendingOverlay() {
     const layer = $('pendingOverlay')
     if (!layer) return
@@ -1077,26 +1481,29 @@ onMounted(() => {
       box.className = 'pending-box'
       box.style.left = leftPct + '%'
       box.style.width = widthPct + '%'
-      box.title = label
+      box.title = `${label} · ${fmt(r.start)}–${fmt(r.end)} · 共 ${(r.end-r.start).toFixed(1)}秒`
       // 左边写开始时间、右边写结束时间、中间写这段的持续时长——比压一个段落名字更有用，
       // 拖边缘调整范围的时候这三个数字会跟着实时刷新，直接看得到调整的结果。
       box.innerHTML = `<span class="pending-time start">${fmt(r.start)}</span><span class="pending-time dur">${fmt(r.end - r.start)}</span><span class="pending-time end">${fmt(r.end)}</span><span class="pending-edge left"></span><span class="pending-edge right"></span>`
       box.addEventListener('contextmenu', (e) => { e.preventDefault(); pendingSel.splice(idx, 1); renderMusicSections() })
       box.addEventListener('pointerdown', (e) => {
-        if (e.target.closest('.pending-edge')) return
-        if (e.button !== 0) return
-        // 待选区间可能覆盖了不止一个时间段模板（典型情况：默认"整曲全选"，整条候选框盖住了
-        // 全部段落）——这种情况下拖动应该只拿鼠标按下那一刻具体压着的那一段模板，不是把
-        // 候选框整个范围（可能是全曲）都拖进轨道；候选区间没跨段落（就是单独一段或手动调过
-        // 的自定义范围）时，才按候选框自己的范围拖，那是用户自己刻意调出来的一段。
-        const spansMultipleSections = m.sections.filter(s => s.start < r.end - 0.05 && s.end > r.start + 0.05).length > 1
-        if (spansMultipleSections) {
-          const laneRect = $('musicLane').getBoundingClientRect()
-          const t = (e.clientX - laneRect.left) / laneRect.width * m.duration
-          const sec = m.sections.find(s => t >= s.start && t < s.end)
-          if (sec) { startRangeDrag(e, sec.name, { start: sec.start, end: sec.end }); return }
+        if(e.button!==0 || e.target.closest('.pending-edge'))return
+        e.preventDefault();e.stopPropagation();pendingMoveCleanup()
+        const rect=$('musicLane').getBoundingClientRect(),startX=e.clientX
+        const from={start:r.start,end:r.end},duration=from.end-from.start
+        function move(ev) {
+          const shift=(ev.clientX-startX)/Math.max(1,rect.width)*m.duration
+          r.start=Math.max(0,Math.min(m.duration-duration,from.start+shift));r.end=r.start+duration
+          renderPendingOverlay();renderSelectionStatus();syncSourceMusic()
         }
-        startRangeDrag(e, label, { start: r.start, end: r.end })
+        function cleanup() {
+          window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up);window.removeEventListener('pointercancel',cancel)
+          pendingMoveCleanup=()=>{}
+        }
+        function up(){cleanup();pendingSel=mergeIntervals(pendingSel);renderMusicSections();syncSourceMusic()}
+        function cancel(){r.start=from.start;r.end=from.end;up()}
+        pendingMoveCleanup=cleanup
+        window.addEventListener('pointermove',move);window.addEventListener('pointerup',up);window.addEventListener('pointercancel',cancel)
       })
       bindPendingEdgeDrag(box.querySelector('.pending-edge.left'), idx, 'left')
       bindPendingEdgeDrag(box.querySelector('.pending-edge.right'), idx, 'right')
@@ -1159,7 +1566,7 @@ onMounted(() => {
     const laneH = $('musicWave').clientHeight || 74
     const scale = laneH / 48
     const heights = sampleWave(m, 0, m.duration, Math.max(40, Math.round(w / 3))).map(h => h * scale)
-    $('musicWave').innerHTML = heights.map(h => `<div class="wb" style="height:${h.toFixed(1)}px"></div>`).join('')
+    $('musicWave').innerHTML = heights.map(h => `<div class="wb" style="height:${h.toFixed(1)}px;background:rgba(95,164,89,.8)"></div>`).join('')
   }
   // #zoomWave 原来是"当前裁剪窗口"的整条参考波形背景——现在音乐片段轨道上的内容由 musicClips
   // 各自独立决定，不再有唯一的"当前窗口"，这条背景整条波形跟着没了意义，清空即可；真正的波形
@@ -1173,10 +1580,51 @@ onMounted(() => {
     return f.split('/').pop() || m.name
   }
   let clipDivs = {}
+  function updateClipWave(div, c) {
+    const wave = div.querySelector('.clip-wave')
+    if (!wave) return
+    const bins = Math.max(20, Math.min(6000, Math.ceil(div.getBoundingClientRect().width / 3)))
+    const key = [bins, c.srcStart, c.srcEnd, c.musicIndex].join(':')
+    if (wave.dataset.samples === key) return
+    wave.dataset.samples = key
+    const sectionsLayer = div.querySelector('.clip-section-colors')
+    if (sectionsLayer) {
+      sectionsLayer.replaceChildren()
+      const songSections = clipMusic(c).sections || []
+      const sourceLength = Math.max(.001, c.srcEnd - c.srcStart)
+      songSections.forEach(section => {
+        const from = Math.max(c.srcStart, section.start), to = Math.min(c.srcEnd, section.end)
+        if (to <= from) return
+        const band = document.createElement('span')
+        band.style.left = ((from - c.srcStart) / sourceLength * 100) + '%'
+        band.style.width = ((to - from) / sourceLength * 100) + '%'
+        band.style.backgroundColor = musicSectionColor(songSections, (from + to) / 2) + '38'
+        sectionsLayer.appendChild(band)
+      })
+    }
+    const heights = sampleWave(clipMusic(c), c.srcStart, c.srcEnd, bins)
+    wave.innerHTML = heights.map(h => `<div class="wb" style="height:${Math.max(5, Math.min(82, h / 48 * 82)).toFixed(1)}%"></div>`).join('')
+  }
   function renderMusicClips() {
+    const activeClips = noMusicMode ? [] : musicClips
+    arrangementInfo.musicCount = activeClips.length
+    arrangementInfo.musicNames = [...new Set(activeClips.map(c => clipMusic(c).name))]
+    const musicRows = new Map()
+    activeClips.forEach(c => {
+      const key = c.musicIndex
+      if (!musicRows.has(key)) musicRows.set(key, { key, name: clipMusic(c).name, parts: [], tempos: [], duration: 0 })
+      const row = musicRows.get(key)
+      row.duration += musicClipDur(c)
+      row.parts.push(`${musicSourceTime(c.srcStart)}–${musicSourceTime(c.srcEnd)}`)
+      if (Number(c.bpm) > 0 && !row.tempos.includes(Number(c.bpm))) row.tempos.push(Number(c.bpm))
+    })
+    arrangementInfo.musicRows = [...musicRows.values()].map(row => ({ ...row, range: row.parts.join('、'), tempo: row.tempos.length ? row.tempos.join('/') + ' BPM' : '节奏未设置' }))
+    arrangementInfo.musicUsed = activeClips.reduce((sum, c) => sum + musicClipDur(c), 0)
+    arrangementInfo.musicTempos = [...new Set(activeClips.map(c => Number(c.bpm)).filter(bpm => bpm > 0))]
+    arrangementInfo.musicEnd = activeClips.reduce((end, c) => Math.max(end, (Number(c.start) || 0) + musicClipDur(c)), 0)
     const layer = $('musicClipsLayer')
     if (!layer) return
-    $('zoomLaneEmptyHint').style.display = !noMusicMode && musicClips.length === 0 ? 'flex' : 'none'
+    $('zoomLaneEmptyHint').style.display = musicClips.length === 0 ? 'flex' : 'none'
     layer.style.display = noMusicMode ? 'none' : ''
     layer.innerHTML = ''
     clipDivs = {}
@@ -1187,18 +1635,20 @@ onMounted(() => {
       div.className = 'music-clip' + (selectedClipId === c.id ? ' selected' : '')
       div.style.left = (c.start / denom * 100) + '%'
       div.style.width = Math.max(1.2, dur / denom * 100) + '%'
-      const waveHeights = sampleWave(clipMusic(c), c.srcStart, c.srcEnd, Math.max(20, Math.round(dur * 6)))
-      const waveHtml = waveHeights.map(h => `<div class="wb" style="height:${h.toFixed(1)}px"></div>`).join('')
       const maxFadeHere = Math.min(MAX_FADE, dur / 2)
       const fadeInPct = Math.min(c.fadeIn, maxFadeHere) / dur * 100
       const fadeOutPct = Math.min(c.fadeOut, maxFadeHere) / dur * 100
       div.innerHTML = `
+        <div class="clip-section-colors" aria-hidden="true"></div>
         <span class="cliplabel">${clipFileLabel(c)} · ${c.bpm} BPM · ${c.beatsPerBar}/${c.beatUnit}</span>
-        <div class="clip-wave music-wave">${waveHtml}</div>
+        <div class="clip-wave music-wave"></div>
+        <div class="clip-trim-preview"></div>
+        <span class="clip-trim-edge left" title="拖动裁剪开头（不改变速度）"></span>
+        <span class="clip-trim-edge right" title="拖动裁剪结尾（不改变速度）"></span>
         <div class="fade-shade fade-in" style="width:${fadeInPct}%"></div>
         <div class="fade-shade fade-out" style="width:${fadeOutPct}%"></div>
-        <span class="fade-handle fade-handle-in" style="left:${fadeInPct}%" title="拖拽调整淡入时长（最长 ${MAX_FADE}s）"></span>
-        <span class="fade-handle fade-handle-out" style="right:${fadeOutPct}%" title="拖拽调整淡出时长（最长 ${MAX_FADE}s）"></span>
+        <span class="fade-handle fade-handle-in" style="left:max(10px,${fadeInPct}%)" title="拖拽调整淡入时长（最长 ${MAX_FADE}s）"></span>
+        <span class="fade-handle fade-handle-out" style="right:max(10px,${fadeOutPct}%)" title="拖拽调整淡出时长（最长 ${MAX_FADE}s）"></span>
       `
       clipDivs[c.id] = div
       layer.appendChild(div)
@@ -1208,6 +1658,8 @@ onMounted(() => {
     refreshTrackGeometry()
     renderTimeRuler()
     renderGridOverlay()
+    trackTabChanges()
+    syncSourceMusic()
   }
   function refreshTrackGeometry() {
     const denom = curDenom()
@@ -1216,6 +1668,7 @@ onMounted(() => {
       if (!div) return
       div.style.left = (c.start / denom * 100) + '%'
       div.style.width = (musicClipDur(c) / denom * 100) + '%'
+      updateClipWave(div, c)
     })
     blockDivs.forEach((div, i) => { if (div && seq[i]) positionBlock(div, seq[i]) })
     renderGaps()
@@ -1246,35 +1699,52 @@ onMounted(() => {
   ;['clipBpm', 'clipMeter', 'clipBeatOffset'].forEach(id => $(id).addEventListener('change', applyClipBeatSettings))
   $('beatGridToggle').addEventListener('change', renderGridOverlay)
   $('beatZoom').addEventListener('change', () => {
+    const scroll = el.querySelector('.beat-track-scroll')
+    const oldWidth = $('tracksWrap').getBoundingClientRect().width
+    const centerRatio = (scroll.scrollLeft + scroll.clientWidth / 2) / Math.max(1, oldWidth)
     $('tracksWrap').style.width = (Number($('beatZoom').value) * 100) + '%'
+    scroll.scrollLeft = Math.max(0, centerRatio * $('tracksWrap').getBoundingClientRect().width - scroll.clientWidth / 2)
     renderGridOverlay()
   })
-  $('splitMusicBeatBtn').addEventListener('click', () => {
-    const c = musicClips.find(c => c.id === selectedClipId)
-    const t = phPos / 100 * curDenom()
+  $$('[data-track-size]').forEach(btn => btn.addEventListener('click', () => {
+    el.style.setProperty('--editor-track-height', ({1:40,2:56,4:80}[btn.dataset.trackSize]) + 'px')
+    $$('[data-track-size]').forEach(item => item.setAttribute('aria-pressed', String(item === btn)))
+    refreshTrackGeometry(); renderGridOverlay()
+  }))
+  function splitMusicClipAt(c, t) {
     if (!c || t <= c.start + 0.15 || t >= c.start + musicClipDur(c) - 0.15) {
-      toast('请把播放头放在选中音乐片段内部，再分段设置节拍'); return
+      toast('请在音乐片段内部选择分割位置，两侧至少保留 0.15 秒'); return
     }
+    pushUndo(snapshotSeq())
     const sourceCut = c.srcStart + (t - c.start) * c.rate
     const right = { ...c, id: clipIdSeq++, start: t, srcStart: sourceCut, fadeIn: 0 }
     c.srcEnd = sourceCut; c.fadeOut = 0
+    c.fadeIn = Math.min(c.fadeIn, musicClipDur(c) / 2)
+    right.fadeOut = Math.min(right.fadeOut, musicClipDur(right) / 2)
     musicClips.push(right); selectedClipId = right.id
     renderMusicClips()
-    toast('已分段，可分别设置两段的 BPM 和拍号')
-  })
+    toast('音乐已分割，可分别移动、裁剪或删除，播放速度不变')
+  }
+  const splitSelectedMusic = () => splitMusicClipAt(musicClips.find(c => c.id === selectedClipId), phPos / 100 * curDenom())
+  $('splitMusicBeatBtn').addEventListener('click', splitSelectedMusic)
+  $('splitMusicToolBtn').addEventListener('click', splitSelectedMusic)
   // 跟 Premiere 的音频轨道同一套规则：片段之间不能叠在一起。片段本体只能左右挪位置（挪的时候
   // 会被左右相邻片段"顶住"，顶到邻居的边缘就不能再往那边挪了，靠这个实现"拼接"的手感），
-  // 不支持拖边缘改时长/改播放速率——片段自己的时长在拖进轨道那一刻就定死了，之后只能整体移动。
+  // 两端下半部的竖柄裁剪源区间，不变速；拖动时保留原波形，用灰色标记将移除的部分，松手才提交。
   // 内侧两个小圆点 = 调淡入淡出时长，各自最长 MAX_FADE 秒、且不能超过片段自身时长的一半
   // （不然两个淡变区间会互相盖过去）。
   function attachClipEvents(div, c) {
+    div.addEventListener('pointerdown', () => { selectionTrack = 'music' })
     div.addEventListener('click', (e) => {
-      if (e.target.closest('.fade-handle')) return
+      if (e.target.closest('.fade-handle, .clip-trim-edge')) return
       selectedClipId = c.id
+      musicIdx=c.musicIndex; noMusicMode=false; musicSel.value=String(musicIdx)
+      pendingSel=[{start:c.srcStart,end:c.srcEnd}]; syncComboLabel(); renderMusicSections(); renderWave(); syncSourceMusic()
       renderMusicClips()
     })
     div.addEventListener('contextmenu', (e) => {
       e.preventDefault()
+      pushUndo(snapshotSeq())
       musicClips = musicClips.filter(x => x.id !== c.id)
       if (selectedClipId === c.id) selectedClipId = null
       renderMusicClips(); renderTimeRuler(); renderGridOverlay()
@@ -1282,11 +1752,13 @@ onMounted(() => {
     })
     const body = div
     let mode = null, startX = 0, startState = null, moveLeftBound = 0, moveRightBound = Infinity
+    let trimDelta = 0
     function beginDrag(e, m) {
       mode = m
+      trimDelta = 0
       startX = e.clientX
       startState = { start: c.start, srcStart: c.srcStart, srcEnd: c.srcEnd, fadeIn: c.fadeIn, fadeOut: c.fadeOut, denom: curDenom() }
-      if (m === 'move') {
+      if (m === 'move' || m === 'trim-left' || m === 'trim-right') {
         // 挪位置之前先量好左右两侧最近的邻居片段边界，拖动时不能越过去（不能叠在别的片段上）。
         const dur = musicClipDur(c)
         const others = musicClips.filter(x => x.id !== c.id)
@@ -1300,13 +1772,23 @@ onMounted(() => {
         moveRightBound = rightNeighbor ? rightNeighbor.start : Infinity
       }
       selectedClipId = c.id
+      div.classList.add('selected')
       try { div.setPointerCapture(e.pointerId) } catch (_) {}
+      e.preventDefault()
       e.stopPropagation()
     }
     body.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return
+      if (bladeMode && !e.target.closest('.fade-handle, .clip-trim-edge')) {
+        e.preventDefault(); e.stopPropagation()
+        const rect = $('zoomLane').getBoundingClientRect()
+        splitMusicClipAt(c, (e.clientX - rect.left) / rect.width * curDenom())
+        return
+      }
       if (e.target.closest('.fade-handle-in')) { beginDrag(e, 'fade-in'); return }
       if (e.target.closest('.fade-handle-out')) { beginDrag(e, 'fade-out'); return }
+      if (e.target.closest('.clip-trim-edge.left')) { beginDrag(e, 'trim-left'); return }
+      if (e.target.closest('.clip-trim-edge.right')) { beginDrag(e, 'trim-right'); return }
       beginDrag(e, 'move')
     })
     body.addEventListener('pointermove', (e) => {
@@ -1315,6 +1797,41 @@ onMounted(() => {
       const lane = $('zoomLane')
       const rect = lane.getBoundingClientRect()
       const deltaSec = (e.clientX - startX) / rect.width * startState.denom
+      if (mode === 'trim-left' || mode === 'trim-right') {
+        const originalDur = (startState.srcEnd - startState.srcStart) / c.rate
+        const isLeft = mode === 'trim-left'
+        const lowerBound = isLeft
+          ? Math.max(-startState.srcStart / c.rate, moveLeftBound - startState.start)
+          : Math.max(-(clipMusic(c).duration - startState.srcEnd) / c.rate,
+            startState.start + originalDur - moveRightBound)
+        trimDelta = Math.max(lowerBound, Math.min(Math.max(0, originalDur - 0.15), isLeft ? deltaSec : -deltaSec))
+        // 缩短时保留旧区域并标灰；向外恢复时实时补回源波形，但松手前不修改数据。
+        const extension = Math.min(0, trimDelta)
+        const visual = {
+          ...c,
+          start: startState.start + (isLeft ? extension : 0),
+          srcStart: startState.srcStart + (isLeft ? extension * c.rate : 0),
+          srcEnd: startState.srcEnd - (isLeft ? 0 : extension * c.rate)
+        }
+        const visualDur = originalDur - extension
+        div.style.left = (visual.start / startState.denom * 100) + '%'
+        div.style.width = (visualDur / startState.denom * 100) + '%'
+        updateClipWave(div, visual)
+        const shade = div.querySelector('.clip-trim-preview')
+        shade.style.left = mode === 'trim-left' ? '0' : 'auto'
+        shade.style.right = mode === 'trim-right' ? '0' : 'auto'
+        shade.style.width = (Math.max(0, trimDelta) / originalDur * 100) + '%'
+        div.classList.add('is-trimming')
+        div.querySelector(mode === 'trim-left' ? '.clip-trim-edge.left' : '.clip-trim-edge.right')
+          .style[mode === 'trim-left' ? 'left' : 'right'] = (Math.max(0, trimDelta) / originalDur * 100) + '%'
+        const inPct = Math.min(c.fadeIn, visualDur / 2) / visualDur * 100
+        const outPct = Math.min(c.fadeOut, visualDur / 2) / visualDur * 100
+        div.querySelector('.fade-in').style.width = inPct + '%'
+        div.querySelector('.fade-out').style.width = outPct + '%'
+        div.querySelector('.fade-handle-in').style.left = 'max(10px,' + inPct + '%)'
+        div.querySelector('.fade-handle-out').style.right = 'max(10px,' + outPct + '%)'
+        return
+      }
       if (mode === 'move') {
         const dur = musicClipDur(c)
         let ns = startState.start + deltaSec
@@ -1335,16 +1852,33 @@ onMounted(() => {
       const outPct = Math.min(c.fadeOut, dur / 2) / dur * 100
       div.querySelector('.fade-in').style.width = inPct + '%'
       div.querySelector('.fade-out').style.width = outPct + '%'
-      div.querySelector('.fade-handle-in').style.left = inPct + '%'
-      div.querySelector('.fade-handle-out').style.right = outPct + '%'
+      div.querySelector('.fade-handle-in').style.left = 'max(10px,' + inPct + '%)'
+      div.querySelector('.fade-handle-out').style.right = 'max(10px,' + outPct + '%)'
       refreshTrackGeometry(); renderTimeRuler(); renderGridOverlay()
     })
-    body.addEventListener('pointerup', (e) => {
+    function finishDrag(e, cancel = false) {
       if (!mode) return
+      if (cancel) {
+        const { denom, ...original } = startState
+        Object.assign(c, original)
+      } else if (mode === 'trim-left' || mode === 'trim-right') {
+        if (mode === 'trim-left') {
+          c.srcStart = startState.srcStart + trimDelta * c.rate
+          c.start = startState.start + trimDelta
+        } else c.srcEnd = startState.srcEnd - trimDelta * c.rate
+        const maxFade = Math.min(MAX_FADE, musicClipDur(c) / 2)
+        c.fadeIn = Math.min(c.fadeIn, maxFade)
+        c.fadeOut = Math.min(c.fadeOut, maxFade)
+        if (trimDelta > 0) toast('已裁剪 ' + trimDelta.toFixed(2) + ' 秒，播放速度不变')
+        else if (trimDelta < 0) toast('已恢复 ' + (-trimDelta).toFixed(2) + ' 秒原音乐，播放速度不变')
+      }
       mode = null
       try { div.releasePointerCapture(e.pointerId) } catch (_) {}
       renderMusicClips()
-    })
+    }
+    body.addEventListener('pointerup', e => finishDrag(e))
+    body.addEventListener('pointercancel', e => finishDrag(e, true))
+    body.addEventListener('lostpointercapture', e => finishDrag(e, true))
   }
   // 音乐轨道不再画节拍分割（之前的"八"分段条+编号，缩远了糊成一片，缩近了又太占地方，
   // 干脆去掉——节拍参考音开关/BPM 数值还在，只是不在音乐轨道上画出来了），这里只保留
@@ -1354,33 +1888,43 @@ onMounted(() => {
   function niceStep(duration) {
     const target = 7
     const raw = duration / target
-    const steps = [1, 2, 5, 10, 15, 20, 30, 60, 90, 120, 180, 300, 600]
+    const steps = [.05, .1, .2, .5, 1, 2, 5, 10, 15, 20, 30, 60, 90, 120, 180, 300, 600]
     for (const s of steps) if (s >= raw) return s
     return steps[steps.length - 1]
   }
-  function fmtTC(sec) {
-    sec = Math.max(0, Math.round(sec))
+  function fmtTC(sec, subsecond) {
+    const fraction = subsecond ? '.' + String(Math.round(sec * 100) % 100).padStart(2, '0') : ''
+    sec = Math.max(0, subsecond ? Math.floor(Math.round(sec * 100) / 100) : Math.round(sec))
     const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60
-    return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0')
+    return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0') + fraction
   }
   function renderTimeRuler() {
     const windowDur = curDenom()
-    const step = niceStep(windowDur)
-    const minorStep = step / 5 // 大刻度(带时间码文字)之间再画4道小刻度，凑成真正"尺子"的样子，不是干巴巴一格一条线
+    const ruler = $('timeRuler')
+    const scroll = ruler.closest('.beat-track-scroll')
+    const reserve = ruler.getBoundingClientRect().left - scroll.getBoundingClientRect().left + scroll.scrollLeft
+    const laneWidth = Math.max(1, ruler.clientWidth)
+    const start = scroll.scrollLeft / laneWidth * windowDur
+    const visible = Math.min(windowDur, Math.max(1, scroll.clientWidth - reserve) / laneWidth * windowDur)
+    const step = niceStep(visible)
+    const minorStep = step / 5
+    const firstTick = Math.max(0, Math.floor((start - visible / 2) / minorStep))
+    const lastTick = Math.floor(Math.min(windowDur, start + 1.5 * visible) / minorStep + 1e-6)
     let html = ''
-    for (let t = 0; t <= windowDur + 0.001; t += minorStep) {
+    for (let tick = firstTick; tick <= lastTick; tick++) {
+      const t = tick * minorStep
       const pct = t / windowDur * 100
-      const isMajor = Math.abs(Math.round(t / step) * step - t) < minorStep / 2
+      const isMajor = tick % 5 === 0
       html += `<div class="ruler-tick${isMajor ? ' major' : ''}" style="left:${pct}%;"></div>`
       if (isMajor) {
         let posStyle
         if (pct < 2) posStyle = 'left:0; transform:none;'
         else if (pct > 98) posStyle = `left:${pct}%; transform:translateX(-100%);`
         else posStyle = `left:${pct}%; transform:translateX(-50%);`
-        html += `<span class="ruler-tclabel" style="${posStyle}">${fmtTC(t)}</span>`
+        html += `<span class="ruler-tclabel" style="${posStyle}">${fmtTC(t, step < 1)}</span>`
       }
     }
-    $('timeRuler').innerHTML = html
+    ruler.innerHTML = html
   }
   function renderGridOverlay() {
     $('beatRulerRow').hidden = !$('beatGridToggle').checked
@@ -1392,9 +1936,9 @@ onMounted(() => {
     const rulerEl = $('timeRuler')
     const wrapRect = wrap.getBoundingClientRect()
     const topRect = zoomLaneEl.getBoundingClientRect()
-    const bottomRect = actionLaneEl.getBoundingClientRect()
+    const actionBottom = actionLaneEl.getBoundingClientRect().bottom
     const top = topRect.top - wrapRect.top
-    const height = Math.max(0, bottomRect.bottom - topRect.top)
+    const height = Math.max(0, actionBottom - topRect.top)
     overlay.style.top = top + 'px'
     overlay.style.height = height + 'px'
     // 播放头的三角手柄要卡在标尺上(参考图里的样子)，所以播放头这根竖线的起点用标尺顶部，而不是音乐片段轨道顶部；
@@ -1403,11 +1947,11 @@ onMounted(() => {
     const phTop = rulerTopRect.top - wrapRect.top
     const phOverlay = $('playheadOverlay')
     phOverlay.style.top = phTop + 'px'
-    phOverlay.style.height = Math.max(0, bottomRect.bottom - rulerTopRect.top) + 'px'
+    phOverlay.style.height = Math.max(0, actionBottom - rulerTopRect.top) + 'px'
     // 工具列顶部跟播放头竖线一样对齐标尺顶部（不是音乐片段轨道顶部），底部仍然到动作序列轨道底，
     // 这样工具列跟标尺+两条轨道是同一个起讫区间，视觉上完全对得上。
     const toolsCol = $('seqToolsCol')
-    if (toolsCol) { toolsCol.style.top = phTop + 'px'; toolsCol.style.height = Math.max(0, bottomRect.bottom - rulerTopRect.top) + 'px' }
+    if (toolsCol) { toolsCol.style.top = phTop + 'px'; toolsCol.style.height = Math.max(0, actionBottom - rulerTopRect.top) + 'px' }
     let html = '', labels = ''
     overlay.style.left = (topRect.left - wrapRect.left) + 'px'
     overlay.style.width = topRect.width + 'px'
@@ -1440,9 +1984,17 @@ onMounted(() => {
     const wrap = $('tracksWrap')
     const overlay = $('playheadOverlay')
     const wrapRect = wrap.getBoundingClientRect()
-    const base = SEQTOOLS_COL_RESERVE
-    const laneWidth = wrapRect.width - base
+    const rulerRect=$('timeRuler').getBoundingClientRect()
+    const base = rulerRect.left-wrapRect.left
+    const laneWidth = rulerRect.width
     overlay.style.left = (base + phPos / 100 * laneWidth) + 'px'
+    if(editingLocked.value && timelinePlaying.value){
+      const scroll=wrap.closest('.beat-track-scroll'),rect=scroll.getBoundingClientRect()
+      const cursor=wrapRect.left+base+phPos/100*laneWidth
+      const left=rect.left+base+12,right=rect.right-20
+      if(cursor<left || cursor>right)scroll.scrollLeft+=cursor-(left+(right-left)*.3)
+    }
+    refreshPausedSplits()
   }
 
   // 旧的"单一裁剪窗口"遮罩+手柄(mask/trimWindow/handleStart/handleEnd)跟现在的多段 pendingSel
@@ -1514,7 +2066,7 @@ onMounted(() => {
     const analyser = noMusicMode ? meterAnalyserCount : meterAnalyserMusic
     if (!playing || !analyser) {
       meterLevel = Math.max(0, meterLevel - 0.04)
-      fill.style.height = (meterLevel * 100).toFixed(1) + '%'
+      fill.style.width = (meterLevel * 100).toFixed(1) + '%'
       return
     }
     const data = new Uint8Array(analyser.fftSize)
@@ -1522,22 +2074,18 @@ onMounted(() => {
     let sumSq = 0
     for (let i = 0; i < data.length; i++) { const v = (data[i] - 128) / 128; sumSq += v * v }
     const rms = Math.sqrt(sumSq / data.length)
-    const target = Math.min(1, rms * 3.2) // 经验系数，让日常音量能用上表的大半量程
+    const db = 20 * Math.log10(Math.max(.001, rms))
+    const target = Math.max(0, Math.min(1, (db + 60) / 60))
     meterLevel = target > meterLevel ? target : meterLevel - (meterLevel - target) * 0.15 // 快起慢落
-    fill.style.height = (meterLevel * 100).toFixed(1) + '%'
+    fill.style.width = (meterLevel * 100).toFixed(1) + '%'
+    fill.parentElement.title = `音频电平 ${db <= -60 ? '−∞' : db.toFixed(1)} dBFS`
   }
   meterRaf = requestAnimationFrame(updateMeter)
   cleanupFns.push(() => { if (meterRaf) cancelAnimationFrame(meterRaf); if (audioCtx) audioCtx.close().catch(() => {}) })
 
-  // 选定一首歌，默认就是"整曲全选"——待选区间(pendingSel)默认覆盖 0~时长整段，同时直接把
-  // 整曲实例化成音乐片段轨道上的一个片段（不用手动再拖一次），用户要缩小范围/换一段，
-  // 后面在这个基础上拖边缘调整或者右键删掉重选就行。
-  function selectWholeSongAsDefault() {
-    const m = musicOptions[musicIdx]
-    pendingSel = [{ start: 0, end: m.duration }]
-    const clip = newMusicClip(0, m.duration, musicClipsEnd())
-    musicClips.push(clip)
-    selectedClipId = clip.id
+  // Selecting a source only prepares its first section; adding is an explicit edit.
+  function selectDefaultSourceRange() {
+    pendingSel = [{ start: trim.start, end: trim.end }]
   }
   musicSel.addEventListener('change', () => {
     // 切换素材保留轨道片段；每个片段独立保存音乐来源和节拍。
@@ -1551,7 +2099,7 @@ onMounted(() => {
     const firstSec = musicOptions[musicIdx].sections[0]
     trim = { start: firstSec.start, end: firstSec.end, locked: true }
     lastClickedIdx = 0; selRange = { i0: 0, i1: 0 }; rangeAnchorIdx = null
-    selectWholeSongAsDefault()
+    selectDefaultSourceRange()
     rebuildMusicView(); syncAll()
     renderTimeRuler(); renderGridOverlay()
     syncComboLabel()
@@ -1623,6 +2171,7 @@ onMounted(() => {
     if (naturalDur[name]) return Promise.resolve(naturalDur[name])
     const p = poolItems.find(p => p.name === name)
     if (!p) return Promise.reject(new Error('unknown atomic action'))
+    if (p.isDemo) return Promise.resolve(p.duration)
     return getAtomicDuration(p.bvh).then(d => { naturalDur[name] = d; return d })
   }
   poolItems.forEach(p => { getAtomicDuration(p.bvh).then(d => { naturalDur[p.name] = d }).catch(() => {}) })
@@ -1633,8 +2182,11 @@ onMounted(() => {
   pool.forEach((p, i) => { actionColors[p] = actionPalette[i % actionPalette.length] })
   function colorForAction(name) { return actionColors[name] || '#8fa3bd' }
 
-  let seq = []
+  let seq = (refinementArrangement?.actions || savedDance?.actions || []).map((action, index) => ({
+    ...action, id: Number.isFinite(Number(action.id)) ? Number(action.id) : index + 1,
+  }))
   el.__getActions = () => seq.map(a => ({ ...a }))
+  el.__getRefinementArrangement = () => JSON.parse(JSON.stringify({ actions: seq, musicClips, transitions }))
   const poolCats = ['全部', ...new Set(poolItems.map(p => p.cat))]
   let poolCatActive = '全部'
   function renderPoolCatFilter() {
@@ -1643,29 +2195,108 @@ onMounted(() => {
       btn.addEventListener('click', () => { poolCatActive = btn.getAttribute('data-c'); renderPoolCatFilter(); renderActionPool() })
     })
   }
+  let stopPoolCards = () => {}
+  const favoriteStorageKey = 'dance-editor-action-favorites'
+  let favoriteActions = new Set()
+  try {
+    const saved = JSON.parse(localStorage.getItem(favoriteStorageKey) || '[]')
+    if (Array.isArray(saved)) favoriteActions = new Set(saved.filter(value => typeof value === 'string'))
+  } catch { /* 本地标记不可用时仍允许编辑 */ }
+  cleanupFns.push(() => stopPoolCards())
+  cleanupFns.push(watch([poolAutoPlay, poolFavoritesOnly,materialSort,materialSortDescending], () => renderActionPool()))
   function renderActionPool() {
+    stopPoolCards()
     const kw = $('poolSearch').value.trim().toLowerCase()
-    const filtered = poolItems.filter(p => (poolCatActive === '全部' || p.cat === poolCatActive) && (!kw || p.name.toLowerCase().includes(kw)))
+    const filtered = poolItems.filter(p => (!poolFavoritesOnly.value || favoriteActions.has(p.name))
+      && (poolCatActive === '全部' || p.cat === poolCatActive) && matchesSearch(kw, p.name, p.cat))
+    const sortValue=p=>{
+      const meta=[...humanActions,...robotActions].find(a=>(a.arrangementName || a.name)===p.name)
+      if(materialSort.value==='name') return p.name
+      if(materialSort.value==='duration') return naturalDur[p.name] || meta?.duration || 0
+      const index=poolItems.indexOf(p)
+      return meta?.createdAt || p.createdAt || `2026-11-${String(16-index%12).padStart(2,'0')} ${String(9+index%9).padStart(2,'0')}:${String(index*13%60).padStart(2,'0')}`
+    }
+    filtered.sort((a,b)=>{const x=sortValue(a),y=sortValue(b);return (materialSortDescending.value?-1:1)*(typeof x==='number'?x-y:String(x).localeCompare(String(y),'zh-CN',{numeric:true}))})
     $('poolEmptyNote').style.display = filtered.length ? 'none' : 'block'
     // 方框内部（背景）和边框都是中性色，跟节目库那边"舞蹈库"卡片的配色统一，不跟着动作变——
     // 区分不同动作靠前面那个小圆点（colorForAction），卡片本身的颜色不承担区分功能。
     $('actionPool').innerHTML = filtered.map(p => {
       const c = colorForAction(p.name)
+      const meta = [...humanActions, ...robotActions].find(a => (a.arrangementName || a.name) === p.name)
+      const safe = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]))
+      const duration = naturalDur[p.name] || meta?.duration
+      // 缺少历史记录的内置素材使用固定示例数据，仅供原型展示；真实记录优先。
+      const demoIndex = poolItems.indexOf(p)
+      const demoCreator = ['陈晨', '李欣', '王宇', '张悦'][demoIndex % 4]
+      const demoTime = `2026-11-${String(16 - demoIndex % 12).padStart(2, '0')} ${String(9 + demoIndex % 9).padStart(2, '0')}:${String(demoIndex * 13 % 60).padStart(2, '0')}`
+      const creator = meta?.creator || p.creator || demoCreator
+      const createdAt = meta?.createdAt || p.createdAt || demoTime
+      const sourceText = `${creator} · ${createdAt}`
+      const sourceTitle = `添加人：${creator} · 添加时间：${createdAt}${(!meta?.creator && !p.creator) || (!meta?.createdAt && !p.createdAt) ? '（原型示例）' : ''}`
       return `
-      <div class="chip"><span class="chip-info">
-        <i class="chip-dot" style="background:${c};"></i><span class="chip-name" title="${p.name}">${p.name}</span>
-        <span class="badge chip-cat">${p.cat}</span>
-      </span><div class="chipbtns">
-        <span class="chip-used" data-used-name="${p.name}" style="color:${c};" role="img" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4 10-10" /></svg></span>
-        <button class="btn small ghost" data-act="preview" data-name="${p.name}" data-bvh="${p.bvh}" title="单独预览">▶</button>
-        <button class="btn small ghost" data-act="add" data-name="${p.name}" title="加入序列" style="font-size:15px; font-weight:800; line-height:1;">+</button>
-      </div></div>`
+      <div class="chip action-material-card"><div class="action-card-head">
+        <span class="chip-name" title="${safe(p.name)}">${safe(p.name)}</span><span class="action-card-duration" data-duration-name="${safe(p.name)}">${duration ? Number(duration).toFixed(1)+'s' : '读取时长…'}</span>
+      </div><div class="action-card-tags"><span>${safe(p.cat)}</span></div><div class="action-card-footer"><span class="action-card-meta" title="${safe(sourceTitle)}">${safe(sourceText)}</span><div class="chipbtns">
+        <span class="chip-used" data-used-name="${safe(p.name)}" style="color:${c};" role="img" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4 10-10" /></svg></span>
+        <button class="btn small ghost" data-act="preview" data-name="${safe(p.name)}" data-bvh="${safe(p.bvh || '')}" title="${poolAutoPlay.value ? '在左侧大屏预览' : '预览动作'}" aria-label="预览动作"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12C4.7 8.2 8 6.3 12 6.3s7.3 1.9 9.5 5.7c-2.2 3.8-5.5 5.7-9.5 5.7S4.7 15.8 2.5 12Z"/><circle cx="12" cy="12" r="2.7"/></svg></button>
+        <button class="btn small ghost" data-act="add" data-name="${safe(p.name)}" title="加入序列" style="font-size:15px; font-weight:800; line-height:1;">+</button>
+      </div></div></div>`
     }).join('')
     $('actionPool').querySelectorAll('[data-act="preview"]').forEach(btn => {
-      btn.addEventListener('click', () => previewAtomic(btn.getAttribute('data-name'), btn.getAttribute('data-bvh')))
+      btn.addEventListener('click', () => {
+        $('actionPool').querySelectorAll('.action-material-card').forEach(card => card.classList.remove('is-selected'))
+        btn.closest('.action-material-card').classList.add('is-selected')
+        previewAtomic(btn.getAttribute('data-name'), btn.getAttribute('data-bvh'))
+      })
     })
     $('actionPool').querySelectorAll('[data-act="add"]').forEach(btn => {
       btn.addEventListener('click', () => addAction(btn.getAttribute('data-name')))
+    })
+    stopPoolCards = mountEditorCardPreviews($('actionPool'), '.chip', poolAutoPlay.value)
+    $('actionPool').querySelectorAll('.action-material-card').forEach(card => {
+      let cover = card.querySelector('.editor-card-preview')
+      if (!cover) {
+        cover = document.createElement('div')
+        cover.className = 'editor-card-preview static-action-thumbnail'
+        cover.innerHTML = '<svg viewBox="0 0 80 88" width="80" height="88" fill="none" stroke="#899ab8" stroke-width="1.6" stroke-linecap="round"><circle cx="40" cy="17" r="5"/><path d="M40 22v30m-12-23h24M28 29l-6 21m30-21 6 21M40 52l-10 25m10-25 10 25"/></svg>'
+        card.prepend(cover)
+      }
+      const previewActions = document.createElement('div')
+      previewActions.className = 'action-preview-actions'
+      previewActions.append(card.querySelector('[data-act="preview"]'))
+      const addButton = card.querySelector('[data-act="add"]')
+      addButton.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>'
+      addButton.setAttribute('aria-label', '加入序列')
+      const favoriteName = addButton.dataset.name
+      const favoriteButton = document.createElement('button')
+      favoriteButton.type = 'button'
+      favoriteButton.className = 'action-favorite-btn'
+      favoriteButton.dataset.act = 'favorite'
+      favoriteButton.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z"/></svg>'
+      const syncFavorite = () => {
+        const marked = favoriteActions.has(favoriteName)
+        card.classList.toggle('is-favorite', marked)
+        favoriteButton.setAttribute('aria-pressed', String(marked))
+        favoriteButton.title = marked ? '取消爱心标记' : '爱心标记'
+        favoriteButton.setAttribute('aria-label', favoriteButton.title)
+      }
+      favoriteButton.addEventListener('click', event => {
+        event.stopPropagation()
+        if (favoriteActions.has(favoriteName)) favoriteActions.delete(favoriteName)
+        else favoriteActions.add(favoriteName)
+        syncFavorite()
+        try { localStorage.setItem(favoriteStorageKey, JSON.stringify([...favoriteActions])) } catch { toast('标记已更新，但无法在此浏览器中保存') }
+        updateStatsOnly()
+        if (poolFavoritesOnly.value) renderActionPool()
+      })
+      syncFavorite()
+      previewActions.append(favoriteButton)
+      addButton.classList.add('action-preview-add')
+      previewActions.append(addButton)
+      cover.after(previewActions)
+    })
+    $('actionPool').querySelectorAll('[data-duration-name]').forEach(label => {
+      ensureAtomicDuration(label.dataset.durationName).then(d => { if(label.isConnected) label.textContent=d.toFixed(1)+'s' }).catch(() => { if(label.isConnected) label.textContent='时长未知' })
     })
     updatePoolUsage()
   }
@@ -1682,22 +2313,49 @@ onMounted(() => {
   }
   $('poolSearch').addEventListener('input', renderActionPool)
   renderPoolCatFilter(); renderActionPool()
+  const libraryAssetUrls = new Map()
+  cleanupFns.push(() => libraryAssetUrls.forEach(entry => URL.revokeObjectURL(entry.url)))
+  const availableHumanActions = () => humanActions.filter(action => (action.status === '已启用' || (action.generationTaskId && action.status === '待验证'))
+    && (!currentAccount.value?.org || action.org === currentAccount.value.org))
+  function newPoolItem(action) {
+    const currentAsset = libraryAssetUrls.get(action.id)
+    let url = currentAsset?.url
+    if (action.bvhText !== currentAsset?.text) {
+      if (url) URL.revokeObjectURL(url)
+      url = action.bvhText ? URL.createObjectURL(new Blob([action.bvhText], { type:'text/plain' })) : undefined
+      if (url) libraryAssetUrls.set(action.id, { text:action.bvhText, url })
+      else libraryAssetUrls.delete(action.id)
+    }
+    const name = action.arrangementName || action.name
+    const cat = getActionTags(action).find(tag => ['上肢','下肢','全身','头部'].includes(tag)) || '其他'
+    return { name, cat, bvh:url, isDemo:!url, duration:action.duration, createdAt:action.createdAt, asset:action }
+  }
+  const builtInPool = [...poolItems]
+  cleanupFns.push(watch(availableHumanActions, list => {
+    const availableIds = new Set(list.map(action => action.id))
+    libraryAssetUrls.forEach((entry, id) => {
+      if (!availableIds.has(id)) { URL.revokeObjectURL(entry.url); libraryAssetUrls.delete(id) }
+    })
+    const byName = new Map(builtInPool.map(item => [item.name, item]))
+    for (const action of list) {
+      const item = newPoolItem(action)
+      if (!byName.has(item.name)) {
+        byName.set(item.name, item)
+        naturalDur[item.name] = action.duration
+      }
+      actionColors[item.name] ||= action.color || '#8fa3bd'
+    }
+    poolItems.splice(0, poolItems.length, ...byName.values())
+    pool.splice(0, pool.length, ...poolItems.map(item => item.name))
+    poolCats.splice(1, poolCats.length, ...new Set(poolItems.map(item => item.cat)))
+    if (!poolCats.includes(poolCatActive)) poolCatActive = '全部'
+    renderPoolCatFilter(); renderActionPool()
+  }, { immediate:true, deep:true }))
 
   let atomicPlaying = true
   function previewAtomic(name, bvhPath) {
-    showRealPreview(true)
-    const poolKey = 'pool:' + name
-    if (!poolPreviews.value.some(p => p.key === poolKey)) {
-      // 只增不减：点过的动作各自留一个标签，不会被后点的顶掉
-      poolPreviews.value = [...poolPreviews.value, { key: poolKey, name, bvhPath, color: colorForAction(name) }]
-    }
-    focusedPreview.value = poolKey
-    scrubLoadedName = null // 手动预览了别的动作，播放头再动时要重新按时间轴内容加载
-    $('editLabel').textContent = `原子动作：${name}`
-    atomicPlaying = true
-    $('atomicPlayBtn').textContent = '⏸'
-    loadAtomicBvh(bvhPath, name)
-    toast('已在编排预览窗口中播放：' + name)
+    selectedMaterial.value = { name, bvh: bvhPath }
+    largeMaterialPreview.value = poolAutoPlay.value
   }
   $('atomicPlayBtn').addEventListener('click', function () {
     atomicPlaying = !atomicPlaying
@@ -1707,6 +2365,7 @@ onMounted(() => {
   })
 
   function loadRealBvhText(text, label) {
+    if(editingLocked.value)return
     showRealPreview(true)
     focusedPreview.value = 'main'
     scrubLoadedName = null
@@ -1717,20 +2376,31 @@ onMounted(() => {
     loadAtomicBvhFromText(text, label)
   }
 
-  let nextSeqId = 1
+  let nextSeqId = seq.reduce((max, action) => Math.max(max, Number(action.id) || 0), 0) + 1
   let skelStop0 = null
+  let emptySkelStop = null
+  cleanupFns.push(() => { emptySkelStop?.(); emptySkelStop = null })
   function updatePreviewEmptyState() {
     const has = seq.length > 0
+    if (!has) { realPreviewActive = false; atomicPlayingFlag = false; loadGen++ }
     $('previewEmptyHint').style.display = has ? 'none' : 'flex'
+    $('emptyIdleCanvas').style.display = has ? 'none' : ''
+    if (!has && !emptySkelStop) {
+      emptySkelStop = startSkeletonPreview($('emptyIdleCanvas'), { color:'#7895a8', theme:'auto', grid:true })
+      emptySkelStop.setPlaying(false)
+    }
+    if (has && emptySkelStop) { emptySkelStop(); emptySkelStop = null }
     $('editBadge').style.display = has ? '' : 'none'
     $('editLabel').style.display = has ? '' : 'none'
-    $('skelCanvas').style.display = has ? '' : 'none'
+    $('skelCanvas').style.display = has && !realPreviewActive ? '' : 'none'
+    $('atomicSkelCanvas').style.display = has && realPreviewActive ? '' : 'none'
     $('actionLaneEmptyHint').style.display = has ? 'none' : 'flex'
-    if (has && !skelStop0) skelStop0 = startSkeletonPreview($('skelCanvas'), { color: '#2dd6c4' })
+    if (has && !skelStop0) skelStop0 = startSkeletonPreview($('skelCanvas'), { theme:'auto', color: '#2dd6c4' })
     if (!has && skelStop0) { skelStop0(); skelStop0 = null }
   }
   const lane = $('actionLane')
-  const MIN_GAP = 0.05
+  const actionLaneContent = $('actionLaneContent')
+  const MIN_GAP = 0
   const MIN_RATE = 0.2, MAX_RATE = 3.0
   const MAX_TRANSITION_FRAC = 0.85
 
@@ -1738,7 +2408,8 @@ onMounted(() => {
   // 这样拖动调整左右任一动作的时长（reshandle）时，过渡时长会按这个比例自动跟着变长/变短，
   // 不需要用户在动作变短之后手动回来重新调过渡；生成完整预览/单段补帧时也是实时按当前动作
   // 时长换算出秒数再传给后端，保证请求的过渡时长永远和当前时间轴状态一致。
-  let transitions = {}
+  let transitions = { ...(refinementArrangement?.transitions || savedDance?.transitions || {}) }
+  let transitionHoverTargets=[]
   function getSortedSeq() { return [...seq].sort((a, b) => a.start - b.start) }
   function ensureTransition(leftId, rightDur) {
     if (!transitions[leftId]) {
@@ -1748,6 +2419,13 @@ onMounted(() => {
     return transitions[leftId]
   }
   function blendSecondsOf(tr, rightDur) { return tr.blendFraction * rightDur }
+  function transitionKey(left, right, tr) {
+    return JSON.stringify([left.id, right.id, left.name, right.name, left.start, right.start, left.dur, right.dur, left.rate, right.rate, tr.halflife, tr.blendFraction])
+  }
+  function continuousSourcePair(left,right) {
+    return left.name===right.name && Math.abs((left.rate||1)-(right.rate||1))<.001 && Math.abs(right.start-left.start-left.dur)<.03 && Math.abs((right.clipOffset||0)-(left.clipOffset||0)-left.dur*(left.rate||1))<.03
+  }
+  function transitionReady(left,right,tr) { return tr.status==='ready' && !!tr.resultText && tr.resultKey===transitionKey(left,right,tr) }
 
   function musicClipDur(c) { return Math.max(0.1, (c.srcEnd - c.srcStart) / (c.rate || 1)) }
   function musicClipsEnd() { return musicClips.reduce((m, c) => Math.max(m, c.start + musicClipDur(c)), 0) }
@@ -1770,7 +2448,7 @@ onMounted(() => {
   // 时间轴总长不再由"当前选中的音乐窗口"这一个值定——音乐片段轨道上可能同时摆着好几个互相独立
   // 的片段，标尺总长要跟着"动作序列末尾"和"所有音乐片段末尾"里更远的那个走，不然后面拖出去的
   // 内容会超出标尺范围、没法对齐/播放。两条轨道都是空的时候兜个 10s 的默认最小值，标尺不会塌成一条线。
-  function curDenom() { return Math.max(spanEnd(), musicClipsEnd(), 10) }
+  function curDenom() { return timelineViewportDuration(Math.max(spanEnd(), musicClipsEnd())) }
   function spanEnd() { return seq.reduce((m, b) => Math.max(m, b.start + b.dur), 0) }
 
   // 剪切：跟 Premiere 的刀片工具一回事——把 seq[idx] 这一块在绝对时间 atTime 处切成两段，仍然是同一个
@@ -1784,8 +2462,8 @@ onMounted(() => {
     pushUndo(snapshotSeq())
     const rate = b.rate || 1
     const localSplit = (b.clipOffset || 0) + (atTime - b.start) * rate
-    const left = { ...b, dur: atTime - b.start }
-    const right = { ...b, id: nextSeqId++, start: atTime, dur: b.start + b.dur - atTime, clipOffset: localSplit }
+    const left = { ...b, dur: atTime - b.start, sourceEdited:true }
+    const right = { ...b, id: nextSeqId++, start: atTime, dur: b.start + b.dur - atTime, clipOffset: localSplit, sourceEdited:true }
     seq.splice(idx, 1, left, right)
     selectedIdxs = new Set()
     renderActionLane()
@@ -1797,9 +2475,18 @@ onMounted(() => {
   // 里刀片模式点击块时是从点击位置的像素换算拿，两条路径互不干扰、各自独立触发。
   function cutAtPlayhead() {
     const t = phPos / 100 * curDenom()
+    const target = $('splitTrackTarget').value
+    const music = musicClips.find(c => t > c.start + 0.15 && t < c.start + musicClipDur(c) - 0.15)
     const idx = seq.findIndex(b => t > b.start + MIN_CUT_PIECE && t < b.start + b.dur - MIN_CUT_PIECE)
-    if (idx < 0) { toast('播放头当前没有压在动作块上，没法剪切'); return false }
-    return splitBlockAt(idx, t)
+    if ((target === 'action' && idx < 0) || (target === 'music' && !music) || (target === 'all' && idx < 0 && !music)) {
+      toast('播放头下的目标轨道没有可分割片段，请移动播放头或切换分割轨道'); return false
+    }
+    const before = snapshotSeq(), undoCount = undoStack.length
+    if (target !== 'music' && idx >= 0) splitBlockAt(idx, t)
+    if (target !== 'action' && music) splitMusicClipAt(music, t)
+    // “全部轨道”视为一次编辑，一次撤销同时恢复两轨。
+    if (target === 'all') { undoStack.splice(undoCount); undoStack.push(before); updateUndoRedoBtns() }
+    return true
   }
 
   function formatBlockDur(b) {
@@ -1822,10 +2509,17 @@ onMounted(() => {
   let panMode = false // 拖动模式：开启后在轨道空白处拖拽是平移时间窗口，不是拖动播放头/选块
   let bladeMode = false // 刀片模式：开启后点击动作块不再是选中/拖拽，而是在点击的那个位置把这个块切成两段
   let selectedIdxs = new Set()
+  let clipboard = null
+  let selectionTrack = 'action'
   let blockDivs = []
 
   let undoStack = [], redoStack = []
-  function snapshotSeq() { return JSON.parse(JSON.stringify(seq)) }
+  function snapshotSeq() { return JSON.parse(JSON.stringify({ seq, musicClips, transitions })) }
+  function restoreSnapshot(snapshot) {
+    seq = snapshot.seq; musicClips = snapshot.musicClips; transitions = snapshot.transitions
+    selectedIdxs = new Set(); selectedClipId = null
+    renderActionLane(); renderMusicClips(); renderTimeRuler(); renderGridOverlay()
+  }
   function pushUndo(prevSnapshot) {
     undoStack.push(prevSnapshot)
     if (undoStack.length > 50) undoStack.shift()
@@ -1839,41 +2533,63 @@ onMounted(() => {
   function doUndo() {
     if (!undoStack.length) return
     redoStack.push(snapshotSeq())
-    seq = undoStack.pop()
-    selectedIdxs = new Set()
-    renderActionLane()
+    restoreSnapshot(undoStack.pop())
     toast('已撤销')
     updateUndoRedoBtns()
   }
   function doRedo() {
     if (!redoStack.length) return
     undoStack.push(snapshotSeq())
-    seq = redoStack.pop()
-    selectedIdxs = new Set()
-    renderActionLane()
+    restoreSnapshot(redoStack.pop())
     toast('已重做')
     updateUndoRedoBtns()
   }
   $('undoBtn').addEventListener('click', doUndo)
   $('redoBtn').addEventListener('click', doRedo)
   const keydownHandler = e => {
-    if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z') return
+    if(editingLocked.value)return
+    if(!el.isConnected || !el.contains(e.target)) return
+    if (e.target.closest('input, textarea, select, [contenteditable="true"]')) return
+    if (!(e.ctrlKey || e.metaKey)) return
+    const key = e.key.toLowerCase()
+    if (!['z', 'y', 'c', 'v', 'k'].includes(key)) return
     e.preventDefault()
-    if (e.shiftKey) doRedo(); else doUndo()
+    if (key === 'z') { if (e.shiftKey) doRedo(); else doUndo() }
+    if (key === 'y') doRedo()
+    if (key === 'c') copySelection()
+    if (key === 'v') pasteSelection()
+    if (key === 'k') cutAtPlayhead()
   }
   document.addEventListener('keydown', keydownHandler)
-  cleanupFns.push(() => document.removeEventListener('keydown', keydownHandler))
+  document.addEventListener('keydown', refinementShortcut, true)
+  cleanupFns.push(() => {
+    document.removeEventListener('keydown', keydownHandler)
+    document.removeEventListener('keydown', refinementShortcut, true)
+  })
 
   function attachBlockEvents(div, i) {
+    div.addEventListener('pointerdown', () => { selectionTrack = 'action' })
+    div.addEventListener('contextmenu', e => {
+      e.preventDefault()
+      e.stopPropagation()
+      if (!seq[i]) return
+      pushUndo(snapshotSeq())
+      const name = seq[i].name
+      seq.splice(i, 1)
+      selectedIdxs = new Set()
+      renderActionLane()
+      toast('已删除：' + name)
+    })
     let mode = null, startX = 0, moved = false
     let groupIdxs = []
     let startPos = {}
-    let moveLeftBound = 0, moveRightBound = 0
+    let movingClips=[],stationaryClips=[],dragDenom=0,dragLaneWidth=1
     let resizeRightBoundOf = {}
     let resizeLeftBoundOf = {}
     let dragSnapshot = null
 
     div.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return
       if (bladeMode) {
         // 刀片模式下点块不进入选中/拖拽/缩放——按点击的像素位置换算成时间，直接在那切一刀
         // （跟 seekToClientX 用的是同一套"clientX → 时间"换算，保证点哪切哪，不会跟播放头对不上）。
@@ -1892,16 +2608,11 @@ onMounted(() => {
       dragSnapshot = snapshotSeq()
       groupIdxs = (selectedIdxs.has(i) && selectedIdxs.size > 1) ? [...selectedIdxs] : [i]
       groupIdxs.forEach(idx => { startPos[idx] = { start: seq[idx].start, dur: seq[idx].dur } })
+      dragDenom=curDenom();dragLaneWidth=Math.max(1,lane.getBoundingClientRect().width)
 
       if (mode === 'move') {
-        const groupMinStart = Math.min(...groupIdxs.map(idx => seq[idx].start))
-        const groupMaxEnd = Math.max(...groupIdxs.map(idx => seq[idx].start + seq[idx].dur))
-        moveLeftBound = 0; moveRightBound = curDenom()
-        seq.forEach((b, j) => {
-          if (groupIdxs.includes(j)) return
-          if (b.start + b.dur <= groupMinStart + 0.001) moveLeftBound = Math.max(moveLeftBound, b.start + b.dur + MIN_GAP)
-          if (b.start >= groupMaxEnd - 0.001) moveRightBound = Math.min(moveRightBound, b.start - MIN_GAP)
-        })
+        movingClips=groupIdxs.map(idx=>({...startPos[idx]}))
+        stationaryClips=seq.filter((_,idx)=>!groupIdxs.includes(idx)).map(clip=>({start:clip.start,dur:clip.dur}))
       } else if (mode === 'resize-right') {
         resizeRightBoundOf = {}
         groupIdxs.forEach(idx => {
@@ -1935,16 +2646,11 @@ onMounted(() => {
       if (Math.abs(e.clientX - startX) > 3) moved = true
       const denom = curDenom()
       const rect = lane.getBoundingClientRect()
-      const deltaSec = (e.clientX - startX) / rect.width * denom
+      const deltaSec = (e.clientX - startX) / dragLaneWidth * dragDenom
       const snapSec = snapEnabled ? 8 / rect.width * denom : 0
 
       if (mode === 'move') {
-        const groupMinStart = Math.min(...groupIdxs.map(idx => startPos[idx].start))
-        const groupMaxEnd = Math.max(...groupIdxs.map(idx => startPos[idx].start + startPos[idx].dur))
-        let d = deltaSec
-        d = Math.max(moveLeftBound - groupMinStart, Math.min(d, moveRightBound - groupMaxEnd))
-        if (Math.abs((groupMinStart + d) - moveLeftBound) < snapSec) d = moveLeftBound - groupMinStart
-        else if (Math.abs((groupMaxEnd + d) - moveRightBound) < snapSec) d = moveRightBound - groupMaxEnd
+        const d=closestNonOverlappingShift(movingClips,stationaryClips,deltaSec)
         groupIdxs.forEach(idx => {
           seq[idx].start = startPos[idx].start + d
           positionBlock(blockDivs[idx], seq[idx])
@@ -2018,7 +2724,11 @@ onMounted(() => {
     })
   }
 
+  let frameStripStops = []
+  cleanupFns.push(() => frameStripStops.forEach(stop => stop()))
   function renderActionLane() {
+    frameStripStops.forEach(stop => stop())
+    frameStripStops = []
     updatePoolUsage()
     lane.querySelectorAll('.track-block').forEach(e => e.remove())
     blockDivs = []
@@ -2031,10 +2741,13 @@ onMounted(() => {
       const c = colorForAction(b.name)
       div.style.background = c
       div.style.color = '#fff'
+      div.style.cssText += materialTrackColor('action:' + b.name)
       positionBlock(div, b)
-      div.innerHTML = `<span class="reshandle reshandle-left" title="拖拽左缘调整时长，联动播放速率(rate)"></span><span class="blocklabel">${b.name}</span><span class="blockdur">${formatBlockDur(b)}</span><span class="reshandle reshandle-right" title="拖拽右缘调整时长，联动播放速率(rate)"></span>`
+      div.innerHTML = `<span class="reshandle reshandle-left" title="拖拽左缘调整时长，联动播放速率(rate)"></span><span class="blocklabel"></span><span class="blockdur">${formatBlockDur(b)}</span><span class="reshandle reshandle-right" title="拖拽右缘调整时长，联动播放速率(rate)"></span>`
       blockDivs[i] = div
-      lane.appendChild(div)
+      actionLaneContent.appendChild(div)
+      div.querySelector('.blocklabel').textContent = b.name
+      frameStripStops.push(mountActionFrameStrip(div, b, poolItems.find(item => item.name === b.name)?.bvh))
       attachBlockEvents(div, i)
     })
     renderGaps()
@@ -2042,135 +2755,182 @@ onMounted(() => {
     updatePreviewEmptyState()
     resetDownstream(JSON.stringify([getSortedSeq().map(b => [b.name, +b.start.toFixed(3), +b.dur.toFixed(3), b.rate]), transitions]))
     refreshTrackGeometry(); renderTimeRuler(); renderGridOverlay()
+    // Run after initialization so the first added/restored action replaces the placeholder pose.
+    queueMicrotask(()=>{if(el.isConnected && seq.length && !realPreviewActive) updatePlayheadTimeLabel()})
   }
 
   function renderGaps() {
     lane.querySelectorAll('.gap-block, .gap-growfill, .seq-blank').forEach(e => e.remove())
     const sorted = getSortedSeq()
+    transitionHoverTargets=[]
+    const pairs=sorted.slice(0,-1).map((left,i)=>({left,right:sorted[i+1]})).filter(({left,right})=>right.start-left.start-left.dur>.001)
+    transitionPairCount.value=pairs.length
+    pendingTransitionCount.value = pairs.filter(({left,right}) => {
+      const tr = ensureTransition(left.id, right.dur)
+      return !transitionReady(left,right,tr)
+    }).length
     const denom = curDenom()
     for (let k = 0; k < sorted.length - 1; k++) {
       const left = sorted[k], right = sorted[k + 1]
       const leftEnd = left.start + left.dur
-      // 两个动作块在数据上不一定是首尾相接的——用户可以把某个动作块自由拖到轨道后面留出空白间隔。
-      // 这种"真空隙"和"过渡强度"是两回事：真空隙里没有东西可blend，不能硬套过渡控件，
-      // 否则过渡标记会锚在左边块的结尾、但右边块的开头在更远处，视觉上就是一个悬空的东西。
-      // 所以这里先判断是不是真的首尾相接，是的话才当成"过渡"处理；不是的话画一段如实贴合两块的空白间隔提示。
-      if (right.start > leftEnd + 0.03) {
-        const blank = document.createElement('div')
-        blank.className = 'seq-blank'
-        const blankLeftPct = leftEnd / denom * 100
-        const blankRightPct = right.start / denom * 100
-        blank.style.left = blankLeftPct + '%'
-        blank.style.width = (blankRightPct - blankLeftPct) + '%'
-        blank.title = `空白间隔 ${(right.start - leftEnd).toFixed(2)}s（拖动左右动作块可以消除这段空白）`
-        lane.appendChild(blank)
-        continue
-      }
+      const gapSeconds=Math.max(0,right.start-leftEnd)
+      if(gapSeconds<=.001) continue
       const tr = ensureTransition(left.id, right.dur)
+      tr.blendFraction=gapSeconds/right.dur
+      if(tr.status==='ready' && !transitionReady(left,right,tr)) {tr.status='idle';tr.resultText=null;tr.resultKey=null}
       const maxBlend = right.dur * MAX_TRANSITION_FRAC
       const blendSeconds = blendSecondsOf(tr, right.dur)
-      const tip = `拖动调节过渡强度（当前${blendSeconds.toFixed(2)}s = 右边动作时长的${Math.round(tr.blendFraction * 100)}%）；左右任一动作时长变化时，过渡时长会按这个比例自动跟着变；最长不超过右边动作自身时长的${Math.round(MAX_TRANSITION_FRAC * 100)}%即${maxBlend.toFixed(2)}s。点一下（不拖动）可单独补帧预览这一段`
+      const tip = `过渡 ${gapSeconds.toFixed(2)}s；拖动调整间隔，缩到 0 时无需过渡。悬浮后点击中央图标处理。`
       // 固定宽度、整条通高的竖条,卡在两块交界正中心,天然紧贴左右两个动作块——作为抓手和"这里有过渡"的常驻标记。
       const div = document.createElement('div')
       div.className = 'gap-block ' + tr.status
       div.style.left = (leftEnd / denom * 100) + '%'
+      div.style.width = `min(8px, ${gapSeconds / denom * 100}%)`
       div.dataset.leftId = left.id // 播放头落在这条过渡窄条的像素范围内时，靠这个 id 找到它、单独高亮
       div.title = tip
       div.innerHTML = `
         <div class="gap-fill"></div>
         <span class="gap-numlabel">${blendSeconds.toFixed(2)}s</span>`
-      lane.appendChild(div)
+      actionLaneContent.appendChild(div)
       // 拖动时长会实时缩短/拉长的可视化：一条贴在动作块底部空白处（不会挡到垂直居中的文字）的宽度条，
       // 宽度按 blendFraction 占右边动作自身时长的比例实时变化，拖动的时候能亲眼看到它跟着变长变短。
       const rightPct = right.dur / denom * 100
-      const coveragePct = tr.blendFraction * rightPct
+      const coveragePct = gapSeconds / denom * 100
       const grow = document.createElement('div')
       grow.className = 'gap-growfill ' + tr.status
       grow.style.left = (leftEnd / denom * 100) + '%'
       grow.style.width = coveragePct + '%'
       grow.title = tip
-      lane.appendChild(grow)
+      actionLaneContent.appendChild(grow)
       attachGapEvents(div, left, right, tr, grow)
+      transitionHoverTargets.push({mark:div,band:grow,state:()=>tr.status,process:()=>previewGapTransition(left,right,tr)})
     }
+    refreshTransitionHover()
   }
 
   function attachGapEvents(div, left, right, tr, grow) {
     let dragging = false, moved = false, startX = 0, startBlend = 0
-    let liveTimer = null
-    const scheduleLivePreview = () => {
-      clearTimeout(liveTimer)
-      liveTimer = setTimeout(() => previewGapTransition(left, right, tr), 260)
-    }
-    div.addEventListener('pointerdown', e => {
+    let before=null, dragDenom=0, dragWidth=0, downstream=[]
+    function down(e) {
+      if(e.button!==0 || tr.status==='generating') return
       dragging = true; moved = false
-      startX = e.clientX; startBlend = blendSecondsOf(tr, right.dur)
-      try { div.setPointerCapture(e.pointerId) } catch (_) {}
+      before=snapshotSeq()
+      startX = e.clientX; startBlend = Math.max(0,right.start-left.start-left.dur)
+      dragDenom=curDenom();dragWidth=lane.getBoundingClientRect().width
+      downstream=getSortedSeq().filter(block=>block.start>=right.start).map(block=>({block,start:block.start}))
+      try { e.currentTarget.setPointerCapture(e.pointerId) } catch (_) {}
       div.classList.add('dragging')
       grow.classList.add('dragging')
       e.stopPropagation()
-    })
-    div.addEventListener('pointermove', e => {
+    }
+    function move(e) {
       if (!dragging) return
       const denom = curDenom()
       const rect = lane.getBoundingClientRect()
       if (Math.abs(e.clientX - startX) > 3) moved = true
-      const deltaSec = (e.clientX - startX) / rect.width * denom
+      const deltaSec = (e.clientX - startX) / dragWidth * dragDenom
       const maxBlend = right.dur * MAX_TRANSITION_FRAC
       let nb = startBlend + deltaSec
-      nb = Math.max(0, Math.min(nb, maxBlend))
+      nb = Math.max(0, Math.min(nb, Math.max(startBlend,maxBlend)))
+      downstream.forEach(({block,start})=>{block.start=start+nb-startBlend})
+      blockDivs.forEach((node,i)=>{if(node && seq[i]) positionBlock(node,seq[i])})
       tr.blendFraction = right.dur > 0 ? nb / right.dur : 0
       const blendSeconds = blendSecondsOf(tr, right.dur)
       const numLabel = div.querySelector('.gap-numlabel')
       if (numLabel) numLabel.textContent = blendSeconds.toFixed(2) + 's'
       const rightPct = right.dur / denom * 100
-      grow.style.width = (tr.blendFraction * rightPct) + '%'
+      grow.style.left = ((left.start+left.dur)/curDenom()*100)+'%'
+      div.style.left=grow.style.left
+      div.style.width=`min(8px, ${nb/curDenom()*100}%)`
+      grow.style.width = (nb/curDenom()*100) + '%'
       if (tr.status !== 'idle') {
         tr.status = 'idle'; tr.resultText = null
         div.className = 'gap-block dragging idle'
         grow.className = 'gap-growfill dragging idle'
       }
-      scheduleLivePreview()
-    })
-    div.addEventListener('pointerup', e => {
+      refreshTransitionHover()
+    }
+    function up(e) {
+      if(!dragging) return
       dragging = false
-      try { div.releasePointerCapture(e.pointerId) } catch (_) {}
+      try { e.currentTarget.releasePointerCapture(e.pointerId) } catch (_) {}
       div.classList.remove('dragging')
       grow.classList.remove('dragging')
-      clearTimeout(liveTimer)
-      previewGapTransition(left, right, tr)
-    })
+      if(moved && before) {pushUndo(before);trackTabChanges();renderActionLane()}
+      refreshTransitionHover()
+    }
+    for(const target of [div,grow]) {
+      target.addEventListener('pointerdown',down)
+      target.addEventListener('pointermove',move)
+      target.addEventListener('pointerup',up)
+      target.addEventListener('pointercancel',up)
+    }
   }
 
-  async function previewGapTransition(left, right, tr) {
+  $('transitionToolBtn').addEventListener('click', async () => {
+    if (transitionBusy.value) return
+    const sorted = getSortedSeq()
+    const pairs = sorted.slice(0, -1).map((left, i) => ({ left, right:sorted[i + 1], tr:ensureTransition(left.id, sorted[i + 1].dur) })).filter(({left,right})=>right.start-left.start-left.dur>.001)
+    if (!pairs.length) return
+    const pending = pairs.filter(({ left, right, tr }) => tr.status !== 'ready' || tr.resultKey !== transitionKey(left, right, tr))
+    if (!pending.length) {
+      const last = pairs[pairs.length - 1]
+      if (last.tr.resultText) loadRealBvhText(last.tr.resultText, '过渡预览')
+      return
+    }
+    transitionBusy.value = true
+    try {
+      for (let i = 0; i < pending.length; i++) {
+        const { left, right, tr } = pending[i]
+        if (!await previewGapTransition(left, right, tr, i === pending.length - 1)) break
+      }
+    } finally { transitionBusy.value = false }
+  })
+  async function previewGapTransition(left, right, tr, playResult = true) {
+    if(tr.status==='generating') return false
+    if(transitionReady(left,right,tr)) {if(playResult)loadRealBvhText(tr.resultText,'过渡预览');return true}
+    const requestedKey = transitionKey(left, right, tr)
     tr.status = 'generating'; renderGaps()
-    const blendDur = blendSecondsOf(tr, right.dur)
+    const blendDur = Math.max(0,right.start-left.start-left.dur)
     try {
       const res = await fetch(BACKEND + '/api/blendChain', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal:AbortSignal.timeout(60000),
         body: JSON.stringify({
           items: [{ name: left.name, rate: left.rate || 1 }, { name: right.name, rate: right.rate || 1 }],
           transitions: [{ halflife: tr.halflife, blendSeconds: blendDur }]
         })
       })
       const text = await res.text()
-      if (!res.ok) throw new Error(text)
-      tr.status = 'ready'; tr.resultText = text; tr.errMsg = ''
+      if (!res.ok) throw new Error([502, 503, 504].includes(res.status) ? '动作服务暂不可用，请重新启动网页原型后重试' : text || `HTTP ${res.status}`)
+      const sorted=getSortedSeq(), index=sorted.indexOf(left)
+      if(index<0 || sorted[index+1]!==right || transitionKey(left,right,tr)!==requestedKey) {
+        tr.status='idle';tr.resultText=null;renderGaps();toast('编排已变化，请重新处理此处过渡');return false
+      }
+      tr.status = 'ready'; tr.resultText = text; tr.errMsg = ''; tr.resultKey = requestedKey
       renderGaps()
-      loadRealBvhText(text, `过渡预览：${left.name} → ${right.name}（${blendDur.toFixed(2)}s）`)
+      trackTabChanges();isSaved.value=false
+      if (playResult) loadRealBvhText(text, `过渡预览：${left.name} → ${right.name}（${blendDur.toFixed(2)}s）`)
       toast(`已补帧：${left.name} → ${right.name}`)
+      return true
     } catch (err) {
       tr.status = 'error'; tr.errMsg = String(err)
       renderGaps()
-      toast('补帧失败：' + err + '（后端 ' + BACKEND + ' 是否已启动？）')
+      const message = err instanceof TypeError ? '无法连接动作服务，请重新启动网页原型后重试' : err.message || String(err)
+      toast('补帧失败：' + message)
+      return false
     }
   }
 
 
   function updateStatsOnly() {
+    trackTabChanges()
     const windowDur = curDenom()
     const usedDur = seq.reduce((s, b) => s + b.dur, 0)
     const end = spanEnd()
     actionCount.value = seq.length
+    arrangementInfo.actionEnd = end
+    arrangementInfo.uniqueActions = new Set(seq.map(b => b.name)).size
+    addedActions.value = seq.map((b,i)=>({ key:b.id, name:b.name, tag:poolItems.find(p=>p.name===b.name)?.cat || '', start:b.start, end:b.start+b.dur, selected:selectedIdxs.has(i), favorite:favoriteActions.has(b.name), trimmed:!!b.sourceEdited || (Number(b.clipOffset)||0)>.01 || (!!naturalDur[b.name] && Math.abs(b.dur*(b.rate||1)-naturalDur[b.name])>.05), modified:Math.abs((b.rate||1)-1)>.001 })).sort((a,b)=>a.start-b.start).map((b,i)=>({...b,order:i+1}))
     totalDur.value = usedDur
     $('timeLbl').textContent = '0:00/' + fmt(usedDur)
     const warn = $('overflowWarn')
@@ -2180,16 +2940,52 @@ onMounted(() => {
     } else warn.style.display = 'none'
   }
 
+  selectAddedAction = key => {
+    const i = seq.findIndex(b=>b.id===key)
+    if (i<0) return
+    selectionTrack='action'; selectedClipId=null; selectedIdxs=new Set([i])
+    renderActionLane()
+    blockDivs[i]?.scrollIntoView({behavior:'smooth',block:'nearest',inline:'center'})
+  }
+  previewAddedAction = key => {
+    const b=seq.find(b=>b.id===key)
+    if(b) previewAtomic(b.name,poolItems.find(p=>p.name===b.name)?.bvh)
+  }
+  favoriteAddedAction = key => {
+    const b=seq.find(b=>b.id===key)
+    if(!b) return
+    if(favoriteActions.has(b.name)) favoriteActions.delete(b.name); else favoriteActions.add(b.name)
+    try { localStorage.setItem(favoriteStorageKey,JSON.stringify([...favoriteActions])) } catch { toast('标记已更新，但无法在此浏览器中保存') }
+    renderActionPool(); updateStatsOnly()
+  }
+  addAddedAction = key => {
+    const b=seq.find(b=>b.id===key)
+    if(!b) return
+    pushUndo(snapshotSeq()); seq.push({...b,id:nextSeqId++,start:spanEnd()+(seq.length ? .1 : 0)}); renderActionLane()
+  }
+  removeAddedAction = key => {
+    const i=seq.findIndex(b=>b.id===key)
+    if(i<0) return
+    pushUndo(snapshotSeq()); stopPlayback(); seq.splice(i,1); selectedIdxs=new Set(); renderActionLane()
+  }
   function addAction(name) {
     pushUndo(snapshotSeq())
     const id = nextSeqId++
-    const item = { id, name, start: spanEnd(), dur: naturalDur[name] || 3.2, rate: 1.0 }
+    const sourceActionId = poolItems.find(item => item.name === name)?.asset?.id
+    const item = { id, name, sourceActionId, start: spanEnd()+(seq.length ? .1 : 0), dur: naturalDur[name] || 3.2, rate: 1.0 }
+    const provisionalDuration=item.dur
     seq.push(item)
     renderActionLane()
     toast('已加入：' + name)
     if (!naturalDur[name]) {
       ensureAtomicDuration(name).then(d => {
-        if (seq.includes(item) && item.rate === 1.0) { item.dur = d; renderActionLane() }
+        if (seq.includes(item) && item.rate === 1.0 && item.dur===provisionalDuration && !item.sourceEdited && !item.clipOffset) {
+          const oldEnd=item.start+item.dur,delta=d-item.dur
+          // Preserve the spacing of later clips when the actual source duration arrives.
+          seq.forEach(block=>{if(block!==item && block.start>=oldEnd-.001) block.start+=delta})
+          item.dur = d
+          renderActionLane()
+        }
       }).catch(() => {})
     }
   }
@@ -2227,7 +3023,8 @@ onMounted(() => {
     bladeMode = !bladeMode
     bladeToggleBtn.classList.toggle('active', bladeMode)
     lane.classList.toggle('blade-mode', bladeMode)
-    toast(bladeMode ? '刀片工具已开启：点击动作块可在点击处剪切' : '刀片工具已关闭')
+    $('zoomLane').classList.toggle('blade-mode', bladeMode)
+    toast(bladeMode ? '刀片工具已开启：点击动作或音乐片段，在点击处分割' : '刀片工具已关闭')
   })
   $('splitAtPlayheadBtn').addEventListener('click', cutAtPlayhead)
   const metronomeToggleBtn = $('metronomeToggleBtn')
@@ -2245,23 +3042,50 @@ onMounted(() => {
       }
     }
   })
-  $('duplicateSelBtn').addEventListener('click', () => {
-    if (selectedIdxs.size === 0) { toast('请先在轨道上点选一个或多个片段（Shift/Ctrl+点选可多选）'); return }
+  function copySelection() {
+    const blocks = selectionTrack === 'music' ? musicClips.filter(c => c.id === selectedClipId) : [...selectedIdxs].sort((a,b) => a-b).map(i => seq[i]).filter(Boolean)
+    if (!blocks.length) { toast('请先选择要复制的片段'); return }
+    clipboard = { track: selectionTrack, blocks: JSON.parse(JSON.stringify(blocks)) }
+    $('pasteSelBtn').disabled = false
+    toast(`已复制 ${blocks.length} 个片段，移动播放头后粘贴`)
+  }
+  function pasteSelection() {
+    if (!clipboard) { toast('请先复制片段'); return }
+    const isMusic = clipboard.track === 'music'
+    const existing = isMusic ? musicClips : seq
+    const duration = b => isMusic ? musicClipDur(b) : b.dur
+    const offset = phPos / 100 * curDenom() - Math.min(...clipboard.blocks.map(b => b.start))
+    const copies = clipboard.blocks.map(b => ({ ...b, start: b.start + offset }))
+    const appendToEnd = copies.some(b => existing.some(x => b.start < x.start + duration(x) - .001 && b.start + duration(b) > x.start + .001))
+    if (appendToEnd) {
+      const trackEnd = Math.max(0, ...existing.map(b => b.start + duration(b)))
+      const shift = trackEnd - Math.min(...copies.map(b => b.start))
+      copies.forEach(b => { b.start += shift })
+    }
     pushUndo(snapshotSeq())
-    const idxs = [...selectedIdxs].sort((a, b) => a - b)
-    // 整体紧接着粘到选区末尾，多选时彼此的相对位置和间隔原样保留，不是各自分别贴到自己原位置后面。
-    const groupMinStart = Math.min(...idxs.map(idx => seq[idx].start))
-    const groupMaxEnd = Math.max(...idxs.map(idx => seq[idx].start + seq[idx].dur))
-    const offset = groupMaxEnd - groupMinStart + MIN_GAP
-    const newIdxs = []
-    idxs.forEach(idx => {
-      const b = seq[idx]
-      seq.push({ ...b, id: nextSeqId++, start: b.start + offset })
-      newIdxs.push(seq.length - 1)
-    })
-    selectedIdxs = new Set(newIdxs)
-    renderActionLane()
-    toast('已复制 ' + idxs.length + ' 个片段')
+    if (isMusic) {
+      copies.forEach(b => musicClips.push({ ...b, id: clipIdSeq++ }))
+      selectedClipId = musicClips[musicClips.length - 1].id; renderMusicClips()
+    } else {
+      const first = seq.length
+      copies.forEach(b => seq.push({ ...b, id: nextSeqId++ }))
+      selectedIdxs = new Set(copies.map((_, i) => first + i)); renderActionLane()
+    }
+    toast(appendToEnd ? '播放头位置放不下，已粘贴到对应轨道末尾' : '已粘贴到播放头位置')
+  }
+  $('duplicateSelBtn').addEventListener('click', copySelection)
+  $('pasteSelBtn').addEventListener('click', pasteSelection)
+  $('clearMusicTrackBtn').addEventListener('click', () => {
+    if (!musicClips.length || !window.confirm('清空音乐轨道？可通过撤销恢复。')) return
+    pushUndo(snapshotSeq()); stopPlayback(); musicClips = []; selectedClipId = null; renderMusicClips(); renderActionLane()
+  })
+  $('clearAllTracksBtn').addEventListener('click', () => {
+    if ((!seq.length && !musicClips.length) || !window.confirm('清空全部动作和音乐？可通过撤销恢复。')) return
+    pushUndo(snapshotSeq()); stopPlayback(); seq = []; musicClips = []; transitions = {}; selectedIdxs = new Set(); selectedClipId = null
+    renderActionLane(); renderMusicClips(); toast('已清空全部轨道')
+  })
+  $('shortcutHelpBtn').addEventListener('click', () => {
+    window.alert('快捷键说明\n\nCtrl/Cmd + Z：撤销\nCtrl/Cmd + Shift + Z / Ctrl + Y：重做\nCtrl/Cmd + C：复制选中片段\nCtrl/Cmd + V：粘贴到播放头，放不下则接到对应轨道末尾\nCtrl/Cmd + K：按工具栏指定轨道在播放头分割\nShift/Ctrl + 点击动作块：多选\n右键片段：删除\n\n刀片工具：点击动作或音乐片段即可分割；再次点击工具退出。\n在输入框内保留文本编辑快捷键。')
   })
   $('deleteSelBtn').addEventListener('click', () => {
     if (selectedIdxs.size === 0) { toast('请先在轨道上点选一个或多个片段（Shift/Ctrl+点选可多选）'); return }
@@ -2281,10 +3105,9 @@ onMounted(() => {
   })
 
   function seekToClientX(clientX) {
-    const wrap = $('tracksWrap')
-    const wrapRect = wrap.getBoundingClientRect()
-    const laneWidth = wrapRect.width - SEQTOOLS_COL_RESERVE
-    const pct = Math.max(0, Math.min(100, (clientX - wrapRect.left - SEQTOOLS_COL_RESERVE) / laneWidth * 100))
+    const ruler=$('timeRuler').getBoundingClientRect()
+    const maxPct=editingLocked.value ? Math.min(100,Math.max(spanEnd(),musicClipsEnd())/Math.max(.001,curDenom())*100) : 100
+    const pct = Math.max(0, Math.min(maxPct, (clientX-ruler.left)/Math.max(1,ruler.width)*100))
     phPos = pct
     reachedEnd = false
     positionPlayheadOverlay()
@@ -2295,16 +3118,28 @@ onMounted(() => {
   }
   function bindScrubDrag(elm, autoplayOnDown) {
     let dragging = false
+    let resumeAfterDrag = false
     elm.addEventListener('pointerdown', e => {
-      if (panMode) return // 拖动模式下这个按下交给 bindPanDrag 处理（平移时间窗口），不走 seek
+      if(e.button!==0 || (editingLocked.value && stagePrerequisite.value))return
+      if (panMode && !editingLocked.value) return
+      resumeAfterDrag=editingLocked.value && playing
       dragging = true; elm.setPointerCapture(e.pointerId)
       stopPlayback()
+      if(editingLocked.value){setAtomicPlaying(false);onAtomicTimeUpdateCb=null}
       seekToClientX(e.clientX)
       if (autoplayOnDown) startPlayback()
       e.stopPropagation()
     })
     elm.addEventListener('pointermove', e => { if (dragging) seekToClientX(e.clientX) })
-    elm.addEventListener('pointerup', e => { dragging = false; try { elm.releasePointerCapture(e.pointerId) } catch (_) {} })
+    const finish=e=>{
+      if(!dragging)return
+      dragging=false
+      try { elm.releasePointerCapture(e.pointerId) } catch (_) {}
+      if(resumeAfterDrag && !stagePrerequisite.value)startPlayback()
+      resumeAfterDrag=false
+    }
+    elm.addEventListener('pointerup',finish)
+    elm.addEventListener('pointercancel',finish)
   }
   // 拖动模式：跟上面覆盖预览窗全曲选择器里"拖动 trimWindow 平移选段"是同一套数学，只是换成在放大后的
   // 轨道(action/music lane)上操作、参照的是当前缩放窗口 curDenom() 而不是全曲时长。
@@ -2352,8 +3187,64 @@ onMounted(() => {
   rebuildMusicView()
   syncAll()
   renderActionLane()
-  const beatResizeObserver = new ResizeObserver(() => renderGridOverlay())
+  const timelineScroll = el.querySelector('.beat-track-scroll')
+  const updateEmptyHintWidth = () => {
+    el.style.setProperty('--empty-hint-width', Math.max(0, timelineScroll.clientWidth - SEQTOOLS_COL_RESERVE - 16) + 'px')
+    el.style.setProperty('--empty-hint-left', timelineScroll.scrollLeft + 'px')
+    el.style.setProperty('--timeline-scroll-left', timelineScroll.scrollLeft + 'px')
+    el.style.setProperty('--timeline-refinement-clip-left', timelineScroll.scrollLeft > 0 ? timelineScroll.scrollLeft + 'px' : '-9px')
+    el.style.setProperty('--timeline-viewport-width', timelineScroll.clientWidth + 'px')
+  }
+  el.__pauseWorkspace = ()=>{stopPlayback();setAtomicPlaying(false);onAtomicTimeUpdateCb=null}
+  const readonlyTimeline=el.querySelector('.timeline-wrap')
+  const guardTimelineEdit=event=>{
+    if(!editingLocked.value || event.target.closest('.timeline-navigator,#timeRuler,#playheadHandle,.return-arrangement-btn,.retarget-refinement-track'))return
+    event.preventDefault();event.stopImmediatePropagation()
+  }
+  const blockedEvents=['pointerdown','click','dblclick','contextmenu','dragstart','drop','keydown','input','change']
+  blockedEvents.forEach(type=>readonlyTimeline.addEventListener(type,guardTimelineEdit,true))
+  cleanupFns.push(()=>blockedEvents.forEach(type=>readonlyTimeline.removeEventListener(type,guardTimelineEdit,true)))
+  el.__playTimeline = ()=>{
+    if(previewPlaying)stopMusicPreview()
+    setAtomicPlaying(false)
+    ensureAudioGraph()
+    if(audioCtx?.state==='suspended')audioCtx.resume().catch(()=>{})
+    if(reachedEnd)el.__seekTimeline(0)
+    startPlayback()
+  }
+  el.__seekTimeline = time=>{
+    onAtomicTimeUpdateCb=null
+    stopPlayback()
+    setAtomicPlaying(false)
+    const denom=curDenom(),end=Math.max(spanEnd(),musicClipsEnd())
+    const target=Math.max(0,Math.min(end,Number(time)||0))
+    phPos=denom?target/denom*100:0;reachedEnd=target>=end
+    syncMusicToTime(target);syncCountToTime(target)
+    positionPlayheadOverlay();$('scrub').value=phPos;updatePlayheadTimeLabel()
+  }
+  let rulerFrame = 0
+  const updateScrolledTimeline = () => {
+    updateEmptyHintWidth()
+    if (rulerFrame) return
+    rulerFrame = requestAnimationFrame(() => {
+      rulerFrame = 0
+      renderTimeRuler()
+    })
+  }
+  timelineScroll.addEventListener('scroll', updateScrolledTimeline, { passive:true })
+  cleanupFns.push(() => {
+    timelineScroll.removeEventListener('scroll', updateScrolledTimeline)
+    cancelAnimationFrame(rulerFrame)
+  })
+  updateEmptyHintWidth()
+  const beatResizeObserver = new ResizeObserver(() => {
+    updateEmptyHintWidth()
+    renderTimeRuler()
+    renderGridOverlay()
+    musicClips.forEach(c => { if (clipDivs[c.id]) updateClipWave(clipDivs[c.id], c) })
+  })
   beatResizeObserver.observe($('tracksWrap'))
+  beatResizeObserver.observe(timelineScroll)
   cleanupFns.push(() => beatResizeObserver.disconnect())
 
   cleanupFns.push(() => { if (skelStop0) skelStop0() })
@@ -2361,8 +3252,11 @@ onMounted(() => {
   // 播放头走到哪，中间预览窗口就实时切到对应动作在那个时刻的真实姿态（含 reshandle 拖出来的变速 rate）
   let scrubLoadedName = null
   function enterScrubPreview() {
+    realPreviewActive = true
+    $('skelCanvas').style.display = 'none'
+    $('atomicSkelCanvas').style.display = ''
     if ($('editBadge').textContent === 'REAL · 跟随播放头') return
-    focusedPreview.value = 'main' // 播放头开始动了，画面理应可见——如果用户正停在重定向/仿真的单独查看上，切回默认标签
+    if (!editingLocked.value) focusedPreview.value = 'main'
     $('skelCanvas').style.display = 'none'
     $('atomicSkelCanvas').style.display = ''
     $('atomicPlayBtn').style.display = 'none'
@@ -2372,13 +3266,26 @@ onMounted(() => {
     badge.className = 'badge warn'
   }
   function seekRealPreviewToTime(idx, t) {
-    if (idx < 0) return
+    if (idx < 0) {
+      if (comparingOriginal.value) originalBvhStatus.value = '当前时刻没有动作'
+      return
+    }
     const b = seq[idx]
     // clipOffset：这个块如果是刀片工具切出来的"后半段"，它在原始动作素材里不是从头播的，
     // 而是接着切点那一帧继续——不加这个偏移，回放到这块时画面会跳回动作开头，看着像重播了一遍。
     const localT = (b.clipOffset || 0) + (t - b.start) * (b.rate || 1)
     const p = poolItems.find(p => p.name === b.name)
+    if (comparingOriginal.value && (!p?.bvh || p.isDemo)) {
+      originalBvhStatus.value = '当前片段没有原始 BVH'
+      return
+    }
     if (!p) return
+    if (p.isDemo) {
+      $('editBadge').textContent = '演示素材 · 待验证'
+      $('skelCanvas').style.display = ''
+      $('atomicSkelCanvas').style.display = 'none'
+      return
+    }
     enterScrubPreview()
     // 每次都清一下：不管是不是新加载了动作，都不能留着上一次单独补帧预览时的旧文字
     // （那会显示"过渡预览"字样，和当前实际画面对不上）——具体动作名/进度这类说明文字按要求去掉了
@@ -2386,15 +3293,29 @@ onMounted(() => {
     if (scrubLoadedName !== b.name) {
       scrubLoadedName = b.name
       loadAtomicBvhAt(p.bvh, localT)
-    } else if (currentAction) {
-      currentAction.time = Math.max(0, localT)
-      if (mixer) mixer.update(0)
+    } else {
+      scrubSeekTime = localT
+      if (scrubBvhReady && currentAction) {
+        originalBvhStatus.value = ''
+        currentAction.time = Math.max(0, Math.min(localT, currentAction.getClip().duration))
+        mixer.update(0)
+      } else if (comparingOriginal.value) {
+        originalBvhStatus.value = scrubBvhError || originalBvhLoading
+      }
     }
+  }
+  el.__refreshOriginalPreview = () => {
+    scrubLoadedName = null
+    updatePlayheadTimeLabel()
   }
   function updatePlayheadTimeLabel() {
     const t = phPos / 100 * curDenom()
-    const idx = seq.findIndex(b => t >= b.start && t < b.start + b.dur)
-    $('playheadTC').textContent = idx >= 0 ? `${fmt(t)} · ${seq[idx].name}` : fmt(t)
+    timelineTimeValue.value=t
+    const idx = seq.findIndex(b => t >= b.start && (t < b.start + b.dur || (Math.abs(t-spanEnd())<1e-7 && Math.abs(t-b.start-b.dur)<1e-7)))
+    $('playheadTC').textContent = idx >= 0 ? `${timelineTime(t)} · ${seq[idx].name}` : timelineTime(t)
+    $('timeLbl').textContent = `${timelineTime(t)} / ${timelineTime(Math.max(spanEnd(),musicClipsEnd()))}`
+    $('scrub').dataset.time = String(t)
+    syncSourceMusic()
 
     // 过渡窄条（.gap-block）是固定 9px 宽、卡在两个衔接动作交界时间点上的常驻标记，不是它自己独占一段
     // 时间。播放头落在这 9px 对应的时间容差内时，应该把这条过渡窄条本身点亮、两边动作块都不再单独
@@ -2415,7 +3336,7 @@ onMounted(() => {
     lane.querySelectorAll('.gap-block').forEach(g => {
       g.classList.toggle('current', inTransitionLeftId !== null && g.dataset.leftId === String(inTransitionLeftId))
     })
-    seekRealPreviewToTime(idx, t)
+    if(activeRightTab.value==='pool' || comparingOriginal.value)seekRealPreviewToTime(idx, t)
   }
   // 音乐轨道现在可能同时摆着好几个互相独立的片段（各自的 srcStart/srcEnd/start/rate），不再是
   // "从 trim.start 开始一条连续音乐播到底"——播放头(absTime，时间轴绝对秒数)落在哪个片段的
@@ -2453,7 +3374,10 @@ onMounted(() => {
     el.currentTime = (dur && isFinite(dur) && dur > 0) ? (Math.max(0, elapsedTime) % dur) : Math.max(0, elapsedTime)
   }
   function startPlayback() {
+    onAtomicTimeUpdateCb=null
     playing = true
+    timelinePlaying.value = true
+    refreshPausedSplits()
     reachedEnd = false
     $('playBtn').textContent = '⏸'
     $('playBtn').title = '暂停'
@@ -2492,6 +3416,8 @@ onMounted(() => {
   }
   function stopPlayback() {
     playing = false
+    timelinePlaying.value = false
+    refreshPausedSplits()
     $('playBtn').textContent = '▶'
     $('playBtn').title = '播放'
     clearInterval(phTimer)
@@ -2514,12 +3440,24 @@ onMounted(() => {
   })
   $('transportBackBtn').addEventListener('click', () => {
     stopPlayback()
-    phPos = Math.max(0, phPos - 5)
+    phPos = 0
     reachedEnd = false
     const denom = curDenom()
     syncMusicToTime(phPos / 100 * denom); syncCountToTime(phPos / 100 * denom)
     positionPlayheadOverlay(); $('scrub').value = phPos; updatePlayheadTimeLabel()
   })
+  function stepFrame(direction) {
+    stopPlayback()
+    if(previewPlaying) stopMusicPreview()
+    setAtomicPlaying(false)
+    const denom=curDenom(), end=Math.min(Math.max(spanEnd(),musicClipsEnd()),denom)
+    const time=stepTimelineFrame(phPos/100*denom,direction,end)
+    phPos=denom ? time/denom*100 : 0; reachedEnd=time>=end
+    syncMusicToTime(time); syncCountToTime(time)
+    positionPlayheadOverlay(); $('scrub').value=phPos; updatePlayheadTimeLabel()
+  }
+  $('previousFrameBtn').addEventListener('click',()=>stepFrame(-1))
+  $('nextFrameBtn').addEventListener('click',()=>stepFrame(1))
   $('transportForwardBtn').addEventListener('click', () => {
     stopPlayback()
     const denom = curDenom()
@@ -2535,9 +3473,33 @@ onMounted(() => {
     syncMusicToTime(phPos / 100 * denom); syncCountToTime(phPos / 100 * denom)
     positionPlayheadOverlay(); updatePlayheadTimeLabel()
   })
-  updatePlayheadTimeLabel()
+  const pausedSplit=mountPausedTrackSplit($('playheadOverlay'),()=>{
+    if(playing) return []
+    const t=phPos/100*curDenom(), entries=[]
+    const idx=seq.findIndex(b=>t>b.start+MIN_CUT_PIECE && t<b.start+b.dur-MIN_CUT_PIECE)
+    if(idx>=0) entries.push({key:'action',lane:$('actionLane'),label:'在播放头分割动作轨',split:()=>splitBlockAt(idx,t)})
+    const clip=musicClips.find(c=>t>c.start+.15 && t<c.start+musicClipDur(c)-.15)
+    if(clip) entries.push({key:'music',lane:$('musicClipsLayer'),label:'在播放头分割音乐轨',split:()=>splitMusicClipAt(clip,t)})
+    return entries
+  })
+  refreshPausedSplits=pausedSplit.update
+  cleanupFns.push(pausedSplit.dispose)
+  const sourceUsage=mountMusicSourceUsage($('musicLane'),$('musicSourceUsageSummary'),()=>{
+    const song=musicIdx===null || noMusicMode ? null : musicOptions[musicIdx]
+    const current=musicClipAt(phPos/100*curDenom())
+    return {duration:song?.duration || 0,ranges:song ? musicClips.filter(c=>c.musicIndex===musicIdx).map(c=>({start:c.srcStart,end:c.srcEnd})) : [],time:current && current.musicIndex===musicIdx ? current.srcStart+(phPos/100*curDenom()-current.start)*(current.rate||1) : null}
+  })
+  const sourceAdd=mountSourceRangeAdd($('musicLane'),()=>({duration:musicOptions[musicIdx]?.duration || 0,ranges:noMusicMode ? [] : pendingSel}),range=>addSourceRanges([range]))
+  cleanupFns.push(bindMusicSourceSelection($('musicLane'),()=>noMusicMode ? null : musicOptions[musicIdx],(section,index)=>{addPendingRange(section.start,section.end);lastClickedIdx=index;renderMusicSections();syncSourceMusic()}))
+  syncSourceMusic=()=>{$('zoomLane').classList.toggle('source-empty',(musicIdx===null || noMusicMode) && !musicClips.length);sourceUsage.update();sourceAdd.update()}; cleanupFns.push(sourceUsage.dispose,sourceAdd.dispose)
+  const transitionHover=mountTransitionHoverAction(lane,()=>transitionHoverTargets)
+  refreshTransitionHover=transitionHover.update;cleanupFns.push(transitionHover.dispose)
+  nextTick(()=>{if(el.isConnected) cleanupFns.push(mountAdaptiveEditorToolbar($('seqToolsCol')))})
+  updatePlayheadTimeLabel(); refreshPausedSplits(); syncSourceMusic()
 
   function showRealPreview(active) {
+    if(active && editingLocked.value)return
+    realPreviewActive = active
     $('skelCanvas').style.display = active ? 'none' : ''
     $('atomicSkelCanvas').style.display = active ? '' : 'none'
     $('atomicPlayBtn').style.display = active ? 'flex' : 'none'
@@ -2596,9 +3558,6 @@ onBeforeUnmount(() => {
   cleanupFns.forEach(fn => fn()); cleanupFns = []
   if (retargetSkelStop) retargetSkelStop()
   if (simSkelStop) simSkelStop()
-  if (focusedSkelStop) focusedSkelStop()
-  Object.values(comboStops).forEach(stop => stop && stop())
-  clearInterval(comboProgressTimer)
 })
 </script>
 
@@ -2612,16 +3571,13 @@ onBeforeUnmount(() => {
       <div class="embed-returnbar" v-if="embedded">
         <button type="button" class="embed-back" @click="emit('close')">‹ 返回节目编排</button>
         <span class="embed-title">正在编辑舞蹈《{{ seqNameModel || '未命名舞蹈' }}》</span>
+        <span class="save-status-badge" :class="isSaved ? 'ok' : 'warn'">{{ isSaved ? '● 已保存' : '● 未保存' }}</span>
+        <button type="button" class="btn small primary" @click="doSave">保存</button>
       </div>
       <!-- 序列名称直接在这（左上角）改，不用跳到右侧某个 tab 里找；"编排"tab 撤掉后名字要有个地方待。
            保存放在名字旁边，因为它是全局动作（存的是整份序列状态），不属于右侧任何一个具体 tab，
            放这样切 tab 也一直看得见。没起过名字时点保存会弹窗先要名字。 -->
-      <div class="seqname-row">
-        <input type="text" v-model="seqNameModel" placeholder="未命名序列 · 点击命名" class="seqname-input">
-        <span class="save-status-badge" :class="isSaved ? 'ok' : 'warn'">{{ isSaved ? '● 已保存' : '● 未保存' }}</span>
-        <button type="button" class="btn small primary" @click="doSave">保存</button>
-      </div>
-      <div class="dance-space-card">
+      <div v-if="false" class="dance-space-card">
         <div class="dance-space-head">
           <div>
             <div class="panel-title" style="margin:0;">舞蹈最小场地需求</div>
@@ -2636,61 +3592,81 @@ onBeforeUnmount(() => {
         </div>
         <div class="space-muted" style="margin-top:8px;">结果用于节目空间需求汇总；正式演出前需结合目标机型和真机测试复核。</div>
       </div>
-      <div class="previewsplit" id="previewSplit">
-        <div class="preview-column" id="previewColumn">
-        <div class="previewbox" id="mainPreviewBox">
-          <!-- 参照剪辑软件"节目/参考"双标签+下划线的切换样式：常驻在画面顶部，不是只在点开时才冒出来的悬浮层。
-               默认编排预览('main')一直在；重定向/仿真的标签只在各自生成过结果后才出现，且不会因为切换右侧
-               面板的 tab 而消失——生成过几个就留几个。点标签文字＝单独查看这个来源；点标签后面的 ≡ 图标＝
-               把这个来源加入/移出下面的分屏对比（凑够 2 个及以上就整个主预览区切换成分屏网格）。 -->
-          <div class="preview-tabbar">
-            <span class="ptab-group" v-for="w in availableWindows" :key="w.key">
-              <button type="button" class="ptab" :class="{ active: comboList.length < 2 && focusedPreview === w.key }" @click="focusedPreview = w.key">{{ w.label }}</button>
-              <button type="button" class="ptab-combo" :class="{ on: comboSet.has(w.key) }" title="加入/移出分屏对比" @click="toggleCombo(w.key)">≡</button>
-            </span>
-            <button type="button" class="combo-playall-btn" v-if="comboList.length >= 2" @click="toggleComboAllPlay">{{ comboAllPlaying ? '⏸ 全部暂停' : '▶ 全部播放' }}</button>
-          </div>
+      <PreviewArea adaptive-square :stage-layout="editingLocked" v-slot="{ reset }">
+      <div ref="previewSplit" class="previewsplit material-split" id="previewSplit"
+        :style="refiningPose && refinementPreviewMinHeight ? { minHeight: refinementPreviewMinHeight + 'px' } : null">
+        <PreviewWindow ref="previewWindow" class="preview-column" id="previewColumn" :title="focusedPreview==='retarget' ? '重定向预览' : focusedPreview==='sim' ? '仿真预览' : '舞蹈预览'" @reset="reset">
+        <div v-if="largeMaterialPreview && selectedMaterial" class="large-material-preview"><button type="button" class="material-back" @click="largeMaterialPreview = false">返回舞蹈预览</button><MaterialPreview kind="动作" :name="selectedMaterial.name" :bvh="selectedMaterial.bvh" :movable="false" /></div>
+        <div class="previewbox" id="mainPreviewBox" :class="{ 'is-empty': !actionCount && focusedPreview === 'main' }">
           <div class="preview-content">
-            <!-- 分屏对比：2 个左右对半、3 个左中右三等分、4 个（上限）2×2 四宫格；每格自己的 mock 骨架循环是
-                 独立跑的（不是共用一份播放头），所以每格配一个自己的播放/暂停按钮，另外配一个"全部播放/暂停"
-                 一键联动所有格子——这样想单独定住某一个来源细看、或者所有画面一起停下来对比，都方便。 -->
-            <div class="preview-combo-grid" :class="'n' + comboList.length" v-if="comboList.length >= 2">
-              <div class="combo-pane" v-for="w in comboList" :key="w.key">
-                <span class="combo-pane-label">{{ w.label }}</span>
-                <button type="button" class="combo-pane-playbtn" @click="toggleComboPlay(w.key)">{{ comboPlayState[w.key] ? '⏸' : '▶' }}</button>
-                <canvas :ref="el => (comboCanvases[w.key] = el)"></canvas>
-                <!-- 每格自己一条，跟主播放条同款原生样式（浅色轨道+圆环滑块），不是共用底部那一条。
-                     mock 循环没有真实可跳转的时间点，这条是纯展示用的播放进度指示，不接受拖拽跳转。 -->
-                <input type="range" class="combo-pane-scrub" min="0" max="100" step="0.1"
-                  :value="comboProgress[w.key] || 0" style="pointer-events:none;" tabindex="-1">
-              </div>
-            </div>
             <!-- 默认编排预览：真实 BVH / mock 骨架，元素本身一直挂在 DOM 里不卸载——它们背后还挂着 Three.js
                  的 renderer/DOM canvas 引用，卸载重建会让 renderer 画到一个已经从页面上摘掉的旧 canvas 节点
                  上，之后真实 BVH 预览就再也不会更新画面了；用外层这层 wrap 的 v-show 控制显隐即可。 -->
-            <div class="default-preview-wrap" v-show="comboList.length < 2 && (focusedPreview === 'main' || focusedPreview.startsWith('pool:'))">
+            <Teleport :to="originalBvhTarget" :disabled="!comparingOriginal || !originalBvhTarget">
+            <div class="default-preview-wrap" :class="{ 'original-bvh-content': comparingOriginal }"
+              v-show="comparingOriginal || focusedPreview === 'main' || focusedPreview.startsWith('pool:')">
               <span class="badge accent" id="editBadge" style="display:none;">编排窗口 · HUMAN FK</span>
               <canvas id="skelCanvas" style="width:100%; height:100%; display:none;"></canvas>
+              <canvas id="emptyIdleCanvas" style="width:100%; height:100%;"></canvas>
               <canvas id="atomicSkelCanvas" style="width:100%; height:100%; display:none;"></canvas>
               <span class="label" id="editLabel" style="display:none;">atomic_action_list 拼接结果 · 供自查流畅度与美观度</span>
-              <div class="rlane-empty" id="previewEmptyHint">还没有动作 · 从右侧「动作库」加入序列后可在此预览</div>
+              <div class="rlane-empty" id="previewEmptyHint"><span class="preview-empty-title">还没有动作</span><span class="preview-empty-description">从<button type="button" class="library-hint-link" @pointerdown.stop @click.stop="highlightActionLibrary"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7M17 15l3 3-3 3"/></svg>动作库</button><span>添加后即可预览</span></span></div>
             </div>
+            </Teleport>
             <!-- 单独查看重定向/仿真结果 -->
-            <canvas v-if="comboList.length < 2 && focusedPreview !== 'main' && !focusedPreview.startsWith('pool:')" ref="focusedCanvas" class="focused-canvas"></canvas>
+            <RobotStagePreview v-if="focusedPreview==='retarget' || focusedPreview==='sim'" :key="focusedPreview" ref="retargetStage"
+              :mode="focusedPreview" :model="focusedPreview==='sim' ? (focusedSimRun?.retargetModel || retargetModel) : retargetModel"
+              :ready="focusedPreview==='retarget' ? retargeted : !!focusedSimRun" :duration="arrangementDuration"
+              v-model:compare-original="compareOriginal" :show-original="comparingOriginal"
+              @collision-change="currentRefinementContacts = $event" @pose-editor-ready="validateRefinementDraft"
+              :current-time="timelineTimeValue" :playing="timelinePlaying" :prerequisite="stagePrerequisite"
+              :joint-pose="focusedPreview === 'retarget' && retargetModel === 'G1' && retargeted ? refinementPose : simulationRefinementPose"
+              :pose-editing="refiningPose" :selected-joint="refinementJoint" :mirror-editing="refinementMirror"
+              :end-effector-linked="refinementEndEffectorLinked" @editing-tools-resize="fitRefinementPreview"
+              :pose-label="refiningPose ? '精修轨迹' : ''"
+              @joint-select="refinement.setJoint" @pose-start="refinement.startGesture" @pose-change="refinement.updateJointValues" @pose-end="refinement.endGesture"
+              @play="playSharedTimeline" @pause="pauseSharedTimeline" @seek="seekSharedTimeline" @resolve-prerequisite="resolveStagePrerequisite">
+              <template #original-preview>
+                <div ref="originalBvhTarget" class="original-bvh-host"></div>
+                <p v-if="originalBvhStatus" class="original-bvh-status">{{ originalBvhStatus }}</p>
+              </template>
+              <template v-if="refiningPose" #editing-tools>
+                <RetargetRefinementPanel
+                  :pose="refinementPose" :frame="refinementCurrentFrame"
+                  :selected-joint="refinementJoint" :mirror="refinementMirror" :transition="refinementTransition"
+                  :end-effector-linked="refinementEndEffectorLinked" :dirty="refinementDirty" :collision="refinementCollisionBlocked"
+                  :check="refinementCheck" :check-ready="refinementCheckReady"
+                  :can-undo="refinementCanUndo" :can-redo="refinementCanRedo" :can-reset="!!refinementFrameEdit"
+                  :removable="!!refinementSelected && refinementSelected.type !== 'frame'"
+                  :adapt="refinementAdapt" :adapt-active="refinementAdaptActive" :adapt-range="refinementAdaptRange" :adapt-overflow="refinementAdaptOverflow" :last-frame="refinementLastFrame"
+                  @select="refinement.setJoint" @start="refinement.startGesture" @end="refinement.endGesture"
+                  @angles="refinement.updateJointValues" @transition="refinement.updateTransition"
+                  @adapt-select-range="refinement.selectAdaptRange" @adapt-region="refinement.setAdaptRegion" @adapt-scale="refinement.setAdaptScale" @adapt-range="refinement.setAdaptRange"
+                  @adapt-add-range="refinement.addAdaptRange" @adapt-remove-range="refinement.removeAdaptRange" @adapt-reset-range="refinement.resetAdaptRange"
+                  @adapt-toggle="refinement.toggleAdapt" @adapt-joint="refinement.toggleAdaptJoint" @adapt-reset="refinement.clearAdapt"
+                  @mirror="refinementMirror = $event" @end-effector-link="refinementEndEffectorLinked = $event"
+                  @undo="refinement.historyEdit(false)" @redo="refinement.historyEdit(true)"
+                  @check="checkRefinement" @locate-issue="locateRefinementIssue"
+                  @save="saveRetargetRefinement" @reset="refinement.removeEdit(refinementFrameEdit)" @remove="refinement.removeEdit()" />
+              </template>
+            </RobotStagePreview>
           </div>
         </div>
         <!-- 拖拽手柄放在整块（画面+播放条）的最下面，而不是卡在画面和播放条中间的接缝上——
              之前卡在接缝上，两者视觉已经融成一块了，手柄悬在中间就很突兀。 -->
         <div class="preview-resize-handle" id="previewResizeHandle" title="拖动调整预览画面宽度"></div>
-        </div>
+        </PreviewWindow>
+        <div :id="materialSplitTarget" class="material-library-column"></div>
       </div>
+      </PreviewArea>
 
-      <div class="timeline-wrap" style="margin-top:6px;">
+      <div class="timeline-wrap" style="margin-top:0;" :aria-label="editingLocked?'只读编排轨道，可拖动播放头定位、缩放和左右浏览':'编排轨道'">
+        <button v-if="editingLocked" type="button" class="return-arrangement-btn" @click="selectWorkflowStep('pool')"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5-7 7 7 7M2 12h13a6 6 0 0 1 6 6"/></svg>返回编排</button>
 
         <div id="fullSongOverviewBlock">
           <div class="lanehead lanehead-emphasis">
-            <span class="track-label" style="width:auto;">音乐轨道 · 全曲选择器</span>
-            <button type="button" class="btn small ghost" id="toggleOverviewBtn" style="padding:3px 10px;">展开 ▼</button>
+            <span class="track-label" style="width:auto;">原曲素材</span><span id="musicSourceUsageSummary" class="source-usage-summary"></span>
+            <button type="button" class="btn small ghost" id="toggleOverviewBtn" style="padding:3px 10px;">收起 ▲</button>
           </div>
           <div id="overviewWrap" style="display:none; margin-top:8px;">
             <!-- 原来"编排"tab里的选歌/取消音乐+手动BPM 搬到这——都在同一个音乐区域里，不用再跳去另一个tab找。
@@ -2718,11 +3694,12 @@ onBeforeUnmount(() => {
                 <span class="track-label">音乐段落</span>
                 <div class="lanehead-right">
                   <span class="selection-status" id="selectionStatus">已选 0/0</span>
+                  <button type="button" class="btn small ghost" id="addPendingMusicBtn">＋ 添加选段</button>
                   <button type="button" class="btn small ghost" id="playMusicOnlyBtn">▶ 仅播放音乐</button>
                 </div>
               </div>
               <div class="music-lane" id="musicLane">
-                <span class="lane-empty-hint" id="musicLaneEmptyHint">还没有选定音乐 · 从上方「选定音乐」里选一首后可在此圈选片段</span>
+                <span class="lane-empty-hint" id="musicLaneEmptyHint">还没有选定音乐 · 选择音乐后可在此圈选片段</span>
                 <div class="music-sections" id="musicSections"></div>
                 <div class="music-wave" id="musicWave"></div>
                 <div class="pending-overlay" id="pendingOverlay"></div>
@@ -2740,26 +3717,33 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="beat-controls">
-          <label><input type="checkbox" id="beatGridToggle" checked> 小节 / 拍点参考</label>
-          <label>缩放<select id="beatZoom" aria-label="时间轴缩放"><option value="1">全览</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option><option value="16">16×</option></select></label>
-          <span class="beat-help">深浅底纹区分小节 · 粗线为小节起点 · 细线为拍点；缩远时合并显示</span>
+        <div class="beat-controls" style="display:none;">
+          <input type="checkbox" id="beatGridToggle" hidden>
+          <div class="track-size-presets" role="group" aria-label="轨道行高" title="统一调整所有轨道的上下高度，不改变时间轴缩放"><button type="button" data-track-size="1" aria-pressed="false"><EditorToolIcon name="small" />小</button><button type="button" data-track-size="2" aria-pressed="true"><EditorToolIcon name="medium" />中</button><button type="button" data-track-size="4" aria-pressed="false"><EditorToolIcon name="large" />大</button></div>
+          <select id="beatZoom" aria-label="时间轴缩放" style="display:none;"><option value="1">全览</option><option value="2" selected>2×</option><option value="4">4×</option><option value="8">8×</option><option value="16">16×</option></select>
           <div id="clipBeatSettings" class="clip-beat-settings" hidden>
             <span id="clipBeatName" class="clip-beat-name"></span>
             <label>BPM（四分音符）<input id="clipBpm" type="number" min="20" max="300" step="0.1" aria-label="选中片段 BPM"></label>
             <label>拍号<select id="clipMeter" aria-label="选中片段拍号"><option>4/4</option><option>3/4</option><option>2/4</option><option>6/8</option><option>9/8</option><option>12/8</option><option>5/4</option><option>7/8</option></select></label>
             <label title="原曲中第一个完整小节强拍的时间；裁剪和移动会保留原曲的拍点位置">原曲首个强拍（秒）<input id="clipBeatOffset" type="number" min="0" step="0.01" aria-label="原曲首个强拍时间"></label>
             <button type="button" class="btn small ghost" id="splitMusicBeatBtn">在播放头分段</button>
+
           </div>
-          <span class="beat-help">选中音乐片段可单独校准；默认按估算 BPM、4/4 拍、原曲 0 秒起算。段内变速可先分段。切换歌曲会追加到轨道末尾。</span>
+        </div>
+        <div class="transition-toolbar">
+          <strong>动作编排</strong>
+          <button type="button" class="transition-action" :class="{ pending: pendingTransitionCount > 0 }" id="transitionToolBtn" :disabled="!transitionPairCount || transitionBusy" :title="!transitionPairCount ? '没有需要处理的相邻动作' : '处理动作衔接并播放过渡预览'">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 6h4c5 0 5 12 10 12h4M3 18h4c5 0 5-12 10-12h4"/></svg>
+            <b>{{ transitionBusy ? '处理中…' : '整体过渡' }}</b>
+          </button>
         </div>
         <div class="beat-track-scroll">
-        <div class="tracks-wrap" id="tracksWrap">
+        <div class="tracks-wrap" id="tracksWrap" style="width:200%;">
           <div class="track-row ruler-row">
-            <div class="track-name">时间</div>
+            <div class="track-name">时间标尺</div>
             <div class="track-lane ruler-lane" id="timeRuler"></div>
           </div>
-          <div class="track-row beat-ruler-row" id="beatRulerRow">
+          <div class="track-row beat-ruler-row" id="beatRulerRow" hidden>
             <div class="track-name">小节参考</div>
             <div class="track-lane beat-ruler" id="beatRuler"></div>
           </div>
@@ -2771,53 +3755,61 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="track-row">
-            <div class="track-name">音乐片段</div>
+          <div class="track-row" id="danceMusicTrackRow" :inert="editingLocked">
+            <div class="track-name music-track-name"><div class="track-name-heading"><span>音乐剪辑</span></div><div class="music-track-buttons"><button type="button" id="musicTrackPickBtn" aria-expanded="false" title="选择音乐" aria-label="选择音乐">+</button><button type="button" id="musicTrackMuteBtn" title="静音" aria-label="音乐静音" aria-pressed="false"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4Z"/><g class="volume-waves"><path d="M15 8a6 6 0 0 1 0 8M18 5a10 10 0 0 1 0 14"/></g><g class="volume-muted" style="display:none"><path d="m16 9 5 6m0-6-5 6"/></g></svg></button><button type="button" id="clearMusicTrackBtn" class="track-heading-clear" aria-label="清空音乐轨道" title="清空音乐轨道"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5"/></svg></button></div></div>
             <div class="track-lane" id="zoomLane" style="height:56px;">
-              <span class="lane-empty-hint" id="zoomLaneEmptyHint">还没有音乐片段 · 从上方「音乐段落」选一段拖进来，或选定音乐后自动整曲加入</span>
+              <div class="music-empty-zone" id="zoomLaneEmptyHint"><span class="lz-ico">!</span><span class="lz-title">还没有音乐</span><button type="button" class="lz-primary" id="emptyMusicRandomBtn"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h3l10 12h3M4 18h3L17 6h3M17 3l3 3-3 3M17 15l3 3-3 3"/></svg>随机一段</button><span class="lz-or">或</span><button type="button" class="lz-secondary" id="emptyMusicChooseBtn"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7M17 15l3 3-3 3"/></svg>选择音乐</button></div>
               <div class="music-wave" id="zoomWave"></div>
               <div class="music-clips" id="musicClipsLayer"></div>
             </div>
           </div>
 
-          <div class="track-row">
-            <div class="track-name">动作序列</div>
+          <div class="track-row action-track-row">
+            <div class="track-name"><div class="track-name-heading"><span class="track-name-title">动作拼接</span></div><div class="track-label-actions"><button type="button" class="track-clear-btn track-heading-clear" aria-label="清空动作轨道" id="clearSeqBtn" title="清空动作轨道"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5"/></svg></button></div></div>
             <div class="track-lane" id="actionLane" style="height:54px;">
-              <span class="lane-empty-hint" id="actionLaneEmptyHint">还没有动作 · 从右侧「动作库」加入序列后可在此编排</span>
+              <div id="actionLaneContent" class="action-lane-content" :inert="editingLocked"></div>
+              <span class="lane-empty-hint" id="actionLaneEmptyHint" :inert="editingLocked"><strong>还没有动作</strong><span><button type="button" class="library-hint-link" @pointerdown.stop @click.stop="highlightActionLibrary"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7M17 15l3 3-3 3"/></svg>动作库</button>添加后即可编排</span></span>
+              <RetargetRefinementTrack v-if="showRefinementMarks" :edits="appliedRefinementEdits"
+                :selected="refinementOpen ? refinementSelected : null" :scale="refinementScale" :last-frame="refinementLastFrame"
+                :editable="refiningPose" :selected-adapt-range="refiningPose ? refinementAdaptRange?.id : undefined"
+                @adapt-select="selectTimelineAdaptRange" @select="openRetargetRefinement(retargetModel, $event)"
+                @start="refinement.startGesture" @transition="refinement.updateTransition" @end="refinement.endGesture"
+                @adapt-range="refinement.setAdaptRange" />
             </div>
           </div>
 
           <!-- 所有工具排成一列，放在两条轨道(音乐片段+动作序列)的最左边、不和轨道内容(以及轨道文字标签)
                交叉的空白区域，参考剪辑软件工具栏的竖排图标做法。顶部/高度由 renderGridOverlay() 里和
                gridOverlay/playheadOverlay 同一套测量逻辑算出并写入 style。 -->
-          <div class="seqtools-col" id="seqToolsCol">
-            <button type="button" class="seqtool" id="undoBtn" title="撤销（Ctrl+Z）" disabled>↩</button>
-            <button type="button" class="seqtool" id="redoBtn" title="重做（Ctrl+Shift+Z）" disabled>↪</button>
-            <button type="button" class="seqtool" id="multiSelectToggleBtn" title="多选模式：开启后直接点选就能多选多个片段，不用按住 Shift/Ctrl">⧉</button>
-            <button type="button" class="seqtool" id="panToggleBtn" title="拖动模式：序列超出可视范围时，按住空白处拖动来平移时间窗口">✋</button>
-            <button type="button" class="seqtool" id="bladeToggleBtn" title="刀片工具（跟 Premiere 一样）：开启后光标变十字，点动作块就在点击处切成两段；不点不切，再点一次本按钮退出">✂</button>
-            <button type="button" class="seqtool" id="splitAtPlayheadBtn" title="在播放头处分割（跟剪映的「分割」/Premiere 的 Ctrl+K 一样）：不进入任何模式，点一下就把播放头当前压着的动作块切成两段">🔪</button>
-            <button type="button" class="seqtool" id="metronomeToggleBtn" title="人声数拍开关（仅无音乐模式生效）">🔊</button>
-            <button type="button" class="seqtool" id="duplicateSelBtn" title="复制选中片段（可多选一起复制），紧接着粘到选区末尾">📋</button>
-            <button type="button" class="seqtool" id="deleteSelBtn" title="删除选中片段">✕</button>
-            <button type="button" class="seqtool" id="gotoStartBtn" title="播放头回到起点">⏮</button>
-            <button type="button" class="seqtool" id="clearSeqBtn" title="清空序列">🧹</button>
+          <div class="seqtools-col" id="seqToolsCol" :inert="editingLocked">
+            <button type="button" class="seqtool" id="undoBtn" title="撤销（Ctrl+Z）" disabled><EditorToolIcon name="undo" />撤销</button>
+            <button type="button" class="seqtool" id="redoBtn" title="重做（Ctrl+Shift+Z）" disabled><EditorToolIcon name="redo" />重做</button>
+            <button type="button" class="seqtool" id="multiSelectToggleBtn" title="直接点选多个动作片段"><EditorToolIcon name="select" />多选</button>
+            <button type="button" class="seqtool" id="duplicateSelBtn" title="复制选中动作或音乐（Ctrl+C）"><EditorToolIcon name="copy" />复制</button>
+            <button type="button" class="seqtool" id="pasteSelBtn" title="粘贴到播放头，放不下则接到对应轨道末尾（Ctrl+V）" disabled><EditorToolIcon name="paste" />粘贴</button>
+            <button type="button" class="seqtool" id="clearAllTracksBtn" title="清空全部动作和音乐，可撤销"><EditorToolIcon name="clear" />清空整体</button>
+            <button type="button" class="seqtool" id="bladeToggleBtn" title="开启后点击动作或音乐片段分割，再次点击退出"><EditorToolIcon name="blade" />刀片分割</button>
+            <span class="playhead-split-controls"><label class="split-track-picker"><select id="splitTrackTarget" aria-label="播放头分割目标轨道" title="明确分割轨道，不受片段选中状态影响"><option value="action">动作轨</option><option value="music">音乐轨</option><option value="all">全部轨道</option></select></label><button type="button" class="seqtool" id="splitAtPlayheadBtn" title="在播放头处分割指定轨道，无需选中片段（Ctrl+K）"><EditorToolIcon name="split" />播放头分割</button></span>
+            <button type="button" class="seqtool" id="shortcutHelpBtn" title="查看快捷键说明"><EditorToolIcon name="keyboard" />快捷键？</button>
+            <span style="display:none"><button id="panToggleBtn"></button><button id="splitMusicToolBtn"></button><button id="metronomeToggleBtn"></button><button id="deleteSelBtn"></button><button id="gotoStartBtn"></button></span>
           </div>
         </div>
         </div>
         <div class="warntext" id="overflowWarn" style="display:none;"></div>
-        <div class="transportsplit timeline-transport">
+        <div class="transportsplit timeline-transport" v-show="focusedPreview==='main' || focusedPreview.startsWith('pool:')">
           <div class="transport-premiere" id="seqTransport">
             <div class="timeline-controls">
-              <button type="button" class="transport-skipbtn" id="transportBackBtn" title="后退">|‹</button>
+              <button type="button" class="transport-skipbtn" id="transportBackBtn" title="回到开头" aria-label="回到开头">|‹</button>
+              <button type="button" class="transport-skipbtn" id="previousFrameBtn" title="上一帧（30fps）" aria-label="上一帧"><EditorToolIcon name="previousFrame" /></button>
               <button class="transport-playbtn" id="playBtn" title="播放">▶</button>
               <button class="transport-playbtn" id="atomicPlayBtn" title="暂停" style="display:none;">⏸</button>
+              <button type="button" class="transport-skipbtn" id="nextFrameBtn" title="下一帧（30fps）" aria-label="下一帧"><EditorToolIcon name="nextFrame" /></button>
               <button type="button" class="transport-skipbtn" id="transportForwardBtn" title="前进">›|</button>
               <div class="audio-meter" id="audioMeterWrap" title="音频电平 · 辅助判断节奏">
                 <div class="audio-meter-fill" id="audioMeterFill"></div>
               </div>
             </div>
-            <input type="range" id="scrub" min="0" max="100" value="0">
+            <input type="range" id="scrub" min="0" max="100" step="any" value="0">
             <div class="timeline-time-row">
               <span class="transport-time" id="timeLbl">0:00/0:24</span>
             </div>
@@ -2832,47 +3824,104 @@ onBeforeUnmount(() => {
     <!-- 右：动作库 / 编排 / 重定向 / 训练 / 仿真（同一窗口，顶部切换） -->
     <div class="rightstack">
       <div class="panel rightpanel">
-        <div class="tabs righttabs">
-          <button type="button" class="tab" v-for="t in rightTabs" :key="t.key" :class="{ active: activeRightTab === t.key }" @click="activeRightTab = t.key">
-            {{ t.label }}
-            <span class="tabdot ok" v-if="t.key === 'retarget' && retargeted"></span>
-            <span class="tabdot" :class="trainPassed ? 'ok' : 'warn'" v-if="t.key === 'train' && trainDone"></span>
-          </button>
-        </div>
-
-        <div class="righttabpanel" v-show="activeRightTab === 'pool'" id="atomicPoolPanel">
-          <input type="text" id="poolSearch" placeholder="按名称搜索…" style="width:100%; background:var(--panel-2); border:1px solid var(--border); color:var(--text); border-radius:9px; padding:8px 10px; font-size:12.5px;">
-          <div class="chiprow" id="poolCatFilter" style="margin-top:8px;"></div>
+        <section class="editor-global-info" aria-label="舞蹈全局设置">
+          <div class="editor-global-actions"><slot name="global-actions" /></div>
+          <EditorNameField v-model="seqNameModel" label="舞蹈名称" placeholder="输入舞蹈名称" />
+          <RecordMetadata :record="findDance(props.danceId)" />
+        </section>
+        <WorkflowSteps label="舞蹈制作流程" :active="activeRightTab" :steps="workflowSteps" />
+        <div class="workflow-body">
+        <section v-if="activeRightTab === 'pool'" class="dance-overview" aria-label="舞蹈信息">
+          <div class="overview-card">
+          <h4 class="overview-card-head"><span class="overview-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h5"/></svg></span>基本信息</h4>
+          <div class="overview-metrics">
+            <div>
+              <span>编排总时长</span>
+              <div class="overview-metric-value"><strong>{{ summaryTime(arrangementDuration) }}</strong></div>
+            </div>
+            <div>
+              <span>动作片段</span>
+              <div class="overview-metric-value">
+                <strong>{{ actionCount }}<small> 段</small></strong>
+                <small :title="arrangementInfo.uniqueActions + ' 种动作'">{{ arrangementInfo.uniqueActions }} 种动作</small>
+              </div>
+            </div>
+            <div>
+              <span>处理状态</span>
+              <div class="overview-metric-value">
+                <strong class="overview-status" :class="{ ready: retargeted && !staleNotice }">{{ staleNotice ? '待更新' : retargeted ? '已重定向' : actionCount ? '待处理' : '待编排' }}</strong>
+                <small :title="retargeted ? retargetModel : '未生成重定向'">{{ retargeted ? retargetModel : '未生成重定向' }}</small>
+              </div>
+            </div>
+          </div>
+          </div>
+          <div class="overview-card">
+            <h4 class="overview-card-head"><span class="overview-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l11-2v13M9 9l11-2"/><ellipse cx="6" cy="18" rx="3" ry="2"/><ellipse cx="17" cy="16" rx="3" ry="2"/></svg></span>音乐配置<span class="overview-head-note">{{ arrangementInfo.musicRows.length }} 首音乐</span>
+            </h4>
+            <template v-if="arrangementInfo.musicCount">
+              <div v-for="music in arrangementInfo.musicRows" :key="music.key" class="overview-music-row" :title="`${music.name} · 原曲片段 ${music.range} · 共 ${music.duration.toFixed(1)} 秒 · ${music.tempo}`">
+                <span class="music-row-name">{{ music.name }}</span><span class="music-row-range">{{ music.range }}</span><span class="music-row-duration">{{ music.duration.toFixed(1) }}秒</span><span class="music-row-tempo">{{ music.tempo }}</span>
+              </div>
+            </template>
+            <p v-else class="overview-muted overview-empty-note"><span class="overview-empty-icon" aria-hidden="true">!</span><span>未添加音乐，可在音乐轨道选择；也可无音乐编排。</span></p>
+          </div>
+          <div class="overview-card"><AddedMaterialList :items="addedActions" kind="动作" @select="selectAddedAction" @remove="removeAddedAction" @preview="previewAddedAction" @favorite="favoriteAddedAction" @add="addAddedAction" /></div>
+        </section>
+        <Teleport defer :to="'#' + materialSplitTarget">
+        <div class="righttabpanel material-library-panel" id="atomicPoolPanel" v-show="!editingLocked" :inert="editingLocked" :aria-disabled="editingLocked">
+          <header class="material-library-header">
+          <MaterialLibrarySort v-model="materialSort" v-model:descending="materialSortDescending" />
+          <div class="material-library-tools"><strong>动作库</strong><div class="library-header-actions"><AutoPlayToggle v-model="poolAutoPlay" storage-key="dance-editor-actions" /></div></div>
+          <FloatingMaterialPreview v-if="selectedMaterial && !poolAutoPlay" kind="动作" :name="selectedMaterial.name" :bvh="selectedMaterial.bvh" @close="selectedMaterial = null" />
+          <div class="library-search-row">
+          <input type="text" id="poolSearch" placeholder="搜索动作名称或标签" style="width:100%; background:var(--panel-2); border:1px solid var(--border); color:var(--text); border-radius:var(--ui-radius, 4px); padding:8px 10px; font-size:12.5px;">
+          
+          <details class="library-filter-menu"><summary title="按动作类别筛选">筛选<span>⌄</span></summary><div class="library-filter-popover"><div class="chiprow" id="poolCatFilter"></div></div></details>
+          </div>
+          <button type="button" class="library-favorites-toggle" :aria-pressed="poolFavoritesOnly" :title="poolFavoritesOnly ? '正在仅显示收藏，点击显示全部' : '仅显示我的收藏'" @click="poolFavoritesOnly = !poolFavoritesOnly"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z"/></svg>我的收藏</button>
+          </header>
           <div class="chiplist" id="actionPool" style="margin-top:10px;"></div>
           <p class="panel-note" id="poolEmptyNote" style="display:none;">没有匹配的动作</p>
         </div>
+        </Teleport>
 
-        <div class="righttabpanel" v-show="activeRightTab === 'retarget'">
-          <div class="panel-head" style="margin-bottom:8px;">
-            <span class="panel-title" style="margin:0;">机型</span>
-            <span class="badge" :class="{ ok: retargeted }">{{ retargeted ? '已生成' : '待生成' }}</span>
-          </div>
-          <div class="modelpicker">
+        <div class="righttabpanel workflow-card-stack retarget-step" v-show="activeRightTab === 'retarget'">
+          <section class="overview-card">
+          <h4 class="overview-card-head"><span class="overview-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="7" width="14" height="13" rx="2"/><path d="M12 3v4M8 12h2m4 0h2M9 16h6"/></svg></span>目标机型<span class="overview-head-note">{{ retargeted ? '已生成' : '待生成' }}</span></h4>
+          <div class="modelpicker retarget-model-picker">
             <button type="button" class="mbtn" v-for="(v, k) in robotModels" :key="k" :class="{ active: k === retargetModel }"
-              :style="k === retargetModel ? { color: v.color, borderColor: v.color, background: v.color + '22' } : {}"
-              @click="selectRetargetModel(k)">{{ k }}</button>
+              :disabled="retargeting" :aria-pressed="k === retargetModel"
+              @click="selectRetargetModel(k)"><RobotModelIllustration :model="k" /><b>{{ k }}</b><span>{{ v.label }}</span></button>
           </div>
-          <button type="button" class="btn primary" style="width:100%; margin-top:8px;" :disabled="!actionCount || retargeting" @click="runRetarget">{{ retargeting ? '生成中…' : '生成重定向预览 →' }}</button>
-          <div v-if="retargeted" class="mini-preview" :class="{ focused: comboList.length < 2 && focusedPreview === 'retarget' }" style="margin-top:10px;" title="点击在中间单独查看" @click="focusedPreview = 'retarget'"><canvas ref="retargetCanvas"></canvas></div>
+          <p class="retarget-model-note">{{ robotModels[retargetModel].label }} · {{ robotModels[retargetModel].note }}</p>
+          <button type="button" class="btn primary retarget-generate" :disabled="!actionCount || retargeting || pendingTransitionCount > 0 || transitionBusy" @click="runRetarget">{{ retargeting ? '生成中…' : retargeted ? '重新生成重定向预览' : '生成重定向预览' }}</button>
+          </section>
+          <section class="overview-card retarget-results">
+            <h4 class="overview-card-head"><span class="overview-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 7 2 2 3-4m3 2h10M3 13h5m3 0h10M3 19h5m3 0h10"/></svg></span>重定向结果</h4>
+            <template v-for="(v, k) in robotModels" :key="k">
+              <div class="retarget-result-row">
+                <RobotModelIllustration :model="k" /><b :style="{ color:v.color }">{{ k }}</b><span>{{ v.label }}</span>
+                <small :class="{ ready: hasCurrentRetarget(k) }">{{ currentRetarget(k)?.refinement?.edits.length ? '已精修' : hasCurrentRetarget(k) ? '已生成' : '未生成' }}</small>
+                <button v-if="k === 'G1' && hasCurrentRetarget(k)" type="button" class="btn small retarget-refine-button"
+                  :disabled="retargeting || pendingTransitionCount > 0 || transitionBusy" :aria-expanded="retargetModel === k && refiningPose"
+                  @click="openRetargetRefinement(k)">{{ retargetModel === k && refiningPose ? '收起' : '精修' }}</button>
+                <button type="button" class="btn small ghost" :disabled="retargeting || !hasCurrentRetarget(k)" @click="previewRetargetModel(k)">预览</button>
+              </div>
+            </template>
+          </section>
+          <canvas ref="retargetCanvas" style="display:none"></canvas>
         </div>
 
         <!-- 处理与审核（工作台第 3 步）：上半部分是配置区（处理方式 → 参数 → 仿真方式 → 开始），下半部分是审核区
              （当前结果与新仿真各一行，预览 → 人工确认）。两种处理方式共用同一个重定向输入，各自出结果互不覆盖。 -->
-        <div class="righttabpanel stepflow" v-show="activeRightTab === 'train'">
-          <div class="sf-stale-notice" v-if="staleNotice">⚠ 编排已修改，请重新重定向并处理</div>
+        <div class="righttabpanel stepflow workflow-card-stack" v-show="activeRightTab === 'train'">
+          <div class="sf-stale-notice" v-if="staleNotice">⚠ {{ retargeted ? '已有结果来自旧编排，请基于当前重定向结果重新处理' : '编排已修改，请重新重定向并处理' }}</div>
 
-          <div class="sf-section-head">
-            <div class="sf-title">处理配置</div>
-          </div>
+          <section class="overview-card">
+          <h4 class="overview-card-head"><span class="overview-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h7m4 0h7M3 12h12m4 0h2M3 18h3m4 0h11"/><circle cx="12" cy="6" r="2"/><circle cx="17" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg></span>处理配置</h4>
 
           <!-- 选择组合：处理方式 + 重定向机型 决定下方显示的设置、按钮与可预览的仿真，用浅蓝底和下方白底区分。 -->
           <div class="sf-combo">
-            <div class="sf-combo-head"><b>选择组合</b><span>决定下方内容</span></div>
             <div class="sf-combo-label">处理方式</div>
             <div class="sf-cards">
               <label v-for="m in PROCESS_METHODS" :key="m.key" class="sf-card" :class="{ active: processingMethod === m.key, disabled: processBusy && processingMethod !== m.key }">
@@ -2888,9 +3937,10 @@ onBeforeUnmount(() => {
               <option v-for="(v, k) in robotModels" :key="k" :value="k">{{ v.label }}（{{ k }}）</option>
             </select>
           </div>
+          </section>
 
-          <template v-if="processingMethod === 'reinforcement'">
-            <div class="sf-label">训练设置</div>
+          <section class="overview-card" v-if="processingMethod === 'reinforcement'">
+            <h4 class="overview-card-head"><span class="overview-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 3v17h17M7 15l4-5 4 2 5-7"/></svg></span>训练设置</h4>
             <div class="sf-box">
               <div class="sf-row">
                 <label>训练模型</label>
@@ -2905,11 +3955,12 @@ onBeforeUnmount(() => {
                 </select>
               </div>
             </div>
-          </template>
+          </section>
 
           <!-- 仿真结果怎么看，二选一：服务器仿真出固定机位（正面）视频，不能拖动；本地实时仿真可自由拖角度，
                但吃本机性能，能不能用交给用户对照推荐配置判断。 -->
-          <div class="sf-label">仿真方式</div>
+          <section class="overview-card">
+          <h4 class="overview-card-head"><span class="overview-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="m10 8 5 3-5 3zM8 21h8m-4-4v4"/></svg></span>仿真配置</h4>
           <div class="sf-cards">
             <label class="sf-card" :class="{ active: simMode === 'server' }">
               <input type="radio" value="server" v-model="simMode">
@@ -2950,10 +4001,11 @@ onBeforeUnmount(() => {
             </div>
             <div class="progress"><span :style="{ width: simPct + '%' }"></span></div>
           </div>
+          </section>
 
-          <div class="sf-divider"></div>
           <!-- 浅灰框 = 结果与审核：当前结果与新仿真各占一张白卡，状态只用小标签表达；待确认时在新仿真卡内人工判定。 -->
-          <div class="sf-label">仿真与审核</div>
+          <section class="overview-card">
+          <h4 class="overview-card-head"><span class="overview-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h9l4 4v14H6zM14 3v5h5m-9 6 2 2 4-5"/></svg></span>仿真与审核</h4>
           <div class="sf-review">
             <div class="sf-current" :class="{ empty: !laneResult }">
               <div class="sf-current-head">
@@ -2974,13 +4026,16 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
+          </section>
 
-          <div class="step-foot">
-            <button type="button" class="btn ghost" @click="activeRightTab = 'retarget'">上一步</button>
-            <button type="button" class="sf-next" @click="finishAndReturn">完成，返回舞蹈库</button>
-          </div>
         </div>
-
+        </div>
+        <div class="workflow-footer">
+          <button v-if="activeRightTab !== 'pool'" type="button" class="btn ghost" @click="activeRightTab = activeRightTab === 'train' ? 'retarget' : 'pool'">上一步</button>
+          <button v-if="activeRightTab === 'pool'" type="button" class="btn primary workflow-next" :disabled="!actionCount" :title="actionCount ? '进入重定向' : '请先添加动作'" @click="activeRightTab = 'retarget'">下一步：重定向</button>
+          <button v-else-if="activeRightTab === 'retarget'" type="button" class="btn primary workflow-next" :disabled="!retargeted || retargeting || pendingTransitionCount > 0 || transitionBusy || refinementDirty" @click="activeRightTab = 'train'">下一步：训练仿真</button>
+          <button v-else type="button" class="btn primary workflow-next" @click="finishAndReturn">完成，返回舞蹈库</button>
+        </div>
       </div>
     </div>
 
@@ -3026,7 +4081,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .simmode-picker { display:flex; flex-direction:column; gap:6px; margin:10px 0 4px; }
-.simmode-opt { display:flex; align-items:flex-start; gap:7px; padding:7px 9px; border:1px solid var(--border); border-radius:8px; cursor:pointer; }
+.simmode-opt { display:flex; align-items:flex-start; gap:7px; padding:7px 9px; border:1px solid var(--border); border-radius:var(--ui-radius, 4px); cursor:pointer; }
 .simmode-opt.active { border-color:var(--accent); background:rgba(45,214,196,.08); }
 .simmode-opt input { margin-top:2px; }
 .simmode-opt b { display:block; font-size:12px; }
@@ -3034,33 +4089,34 @@ onBeforeUnmount(() => {
 .embed-returnbar { display:flex; align-items:center; gap:10px; margin-bottom:8px; }
 .embed-back {
   display:inline-flex; align-items:center; gap:4px; font-size:12.5px; font-weight:700;
-  color:var(--accent); background:var(--accent-soft); border:1px solid transparent; border-radius:8px;
+  color:var(--accent); background:var(--accent-soft); border:1px solid transparent; border-radius:var(--ui-radius, 4px);
   padding:5px 11px; cursor:pointer;
 }
 .embed-back:hover { border-color:var(--accent); }
 .embed-title { font-size:12px; color:var(--text-dim); }
-.seqname-row { display:flex; align-items:center; gap:10px; margin-bottom:2px; padding:3px 0; }
+.seqname-row { display:flex; align-items:center; gap:12px; margin-bottom:12px; padding:4px 0 10px; border-bottom:1px solid var(--border-soft); }
+.seqname-row > .btn.primary { height:32px; padding:0 18px; border-radius:var(--ui-radius, 4px); font-size:12px; font-weight:600; box-shadow:0 2px 5px #4361ee18; }
 /* 跟旁边"保存"按钮的盒子形状对齐：同样的圆角、同样的上下内边距（也就是同样的高度），不是 .badge
    那种胶囊形状——用户明确要求这两个矩形的上下长度和圆角角度要一致。 */
 .save-status-badge {
-  display:inline-flex; align-items:center; font-size:11px; font-weight:700;
-  padding:6px 11px; border-radius:6px; white-space:nowrap; flex-shrink:0;
-  border:1px solid var(--border);
+  display:inline-flex; align-items:center; font-size:11px; font-weight:500;
+  padding:0 2px; white-space:nowrap; flex-shrink:0; border:0;
 }
-.save-status-badge.warn { color:var(--warn); border-color:rgba(245,166,35,.35); background:rgba(245,166,35,.08); }
-.save-status-badge.ok { color:var(--ok); border-color:rgba(61,220,132,.35); background:rgba(61,220,132,.08); }
-.seqname-input { flex:1; min-width:0; font-size:15px; font-weight:700; border:1px solid transparent; background:transparent; border-radius:6px; padding:3px 10px; color:var(--text); }
+.save-status-badge.warn { color:#b77928; background:transparent; }
+.save-status-badge.ok { color:var(--ok); background:transparent; }
+.seqname-input { flex:1; min-width:0; height:34px; box-sizing:border-box; font-size:17px; font-weight:600; letter-spacing:.2px; border:1px solid transparent; background:transparent; border-radius:var(--ui-radius, 4px); padding:3px 8px; color:var(--text); }
+.seqname-input::placeholder { color:var(--text-dim); opacity:1; }
 .seqname-input:hover { border-color:var(--border-soft); }
 .seqname-input:focus { outline:none; border-color:var(--accent); background:var(--panel-2); }
 .save-modal-mask { position:fixed; inset:0; background:rgba(0,0,0,.4); display:flex; align-items:center; justify-content:center; z-index:50; }
-.save-modal { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:20px; width:320px; box-shadow:0 12px 32px rgba(0,0,0,.25); }
+.save-modal { background:var(--panel); border:1px solid var(--border); border-radius:var(--ui-radius, 4px); padding:20px; width:320px; box-shadow:0 12px 32px rgba(0,0,0,.25); }
 .save-modal-title { font-size:13px; font-weight:700; margin-bottom:12px; }
 .local-sim-mask { position:fixed; inset:0; background:rgba(0,0,0,.55); display:flex; align-items:center; justify-content:center; z-index:60; }
-.local-sim-modal { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:18px; width:min(86vw, 980px); box-shadow:0 20px 48px rgba(0,0,0,.35); }
+.local-sim-modal { background:var(--panel); border:1px solid var(--border); border-radius:var(--ui-radius, 4px); padding:18px; width:min(86vw, 980px); box-shadow:0 20px 48px rgba(0,0,0,.35); }
 .local-sim-head { display:flex; align-items:flex-start; justify-content:space-between; margin-bottom:10px; }
 .local-sim-title { font-size:14px; font-weight:700; }
 .local-sim-sub { font-size:11.5px; color:var(--text-faint); margin-top:3px; }
-.local-sim-canvas-wrap { width:100%; height:min(60vh, 560px); border-radius:10px; overflow:hidden; background:var(--panel-2); border:1px solid var(--border-soft); }
+.local-sim-canvas-wrap { width:100%; height:min(60vh, 560px); border-radius:var(--ui-radius, 4px); overflow:hidden; background:var(--panel-2); border:1px solid var(--border-soft); }
 .local-sim-canvas-wrap canvas { width:100%; height:100%; display:block; }
 .save-modal-info { display:flex; flex-direction:column; gap:6px; margin-bottom:16px; font-size:12.5px; }
 .save-modal-info > div { display:flex; justify-content:space-between; color:var(--text-dim); }
@@ -3071,8 +4127,8 @@ onBeforeUnmount(() => {
 .sf-section-head { display:flex; align-items:flex-start; justify-content:space-between; gap:8px; margin-bottom:10px; }
 .sf-title { font-size:14px; font-weight:800; color:var(--text); }
 .sf-sub { font-size:11px; color:var(--text-faint); margin-top:2px; }
-.sf-chip { flex-shrink:0; padding:2px 8px; border-radius:6px; font-size:11px; font-weight:600; border:1px solid transparent; }
-.sf-combo { padding:10px; border:1px solid #c9d2fb; border-radius:12px; background:#f3f5ff; }
+.sf-chip { flex-shrink:0; padding:2px 8px; border-radius:var(--ui-radius, 4px); font-size:11px; font-weight:600; border:1px solid transparent; }
+.sf-combo { padding:10px; border:1px solid #c9d2fb; border-radius:var(--ui-radius, 4px); background:#f3f5ff; }
 .sf-combo-head { display:flex; align-items:baseline; justify-content:space-between; gap:6px; }
 .sf-combo-head b { font-size:13px; color:#3446b8; }
 .sf-combo-head span { font-size:10.5px; color:#5b6bc6; }
@@ -3080,12 +4136,12 @@ onBeforeUnmount(() => {
 .sf-combo .sf-card { background:#fff; }
 .sf-combo .sf-card.active { background:#fff; }
 .sf-combo-hint { margin:6px 0 0; font-size:11px; line-height:1.5; color:#5b6bc6; }
-.sf-combo-select { width:100%; height:32px; padding:0 8px; border:1px solid #c9d2fb; border-radius:7px; background:#fff; color:var(--text); font-size:12.5px; }
+.sf-combo-select { width:100%; height:32px; padding:0 8px; border:1px solid #c9d2fb; border-radius:var(--ui-radius, 4px); background:#fff; color:var(--text); font-size:12.5px; }
 .sf-combo-select:focus { outline:none; border-color:#4a63e7; }
 .sf-combo-select:disabled { color:var(--text-faint); }
 .sf-label { margin:10px 0 7px; padding-left:8px; border-left:3px solid #4a63e7; font-size:12px; font-weight:700; color:var(--text); line-height:1.2; }
 .sf-cards { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
-.sf-card { position:relative; display:flex; align-items:flex-start; gap:7px; padding:10px; min-height:58px; border:1px solid var(--border); border-radius:10px; background:var(--panel); cursor:pointer; }
+.sf-card { position:relative; display:flex; align-items:flex-start; gap:7px; padding:10px; min-height:58px; border:1px solid var(--border); border-radius:var(--ui-radius, 4px); background:var(--panel); cursor:pointer; }
 .sf-card.active { border-color:#4a63e7; background:#f0f3ff; }
 .sf-card.disabled { opacity:.5; cursor:not-allowed; }
 .sf-card input { position:absolute; opacity:0; pointer-events:none; }
@@ -3096,32 +4152,32 @@ onBeforeUnmount(() => {
 .sf-card-text small { font-size:10.5px; color:var(--text-faint); }
 .tx-ok { color:#15803d !important; } .tx-pending, .tx-warn { color:#b45309 !important; } .tx-bad { color:#b91c1c !important; } .tx-running { color:#0b6aa8 !important; }
 .sf-hint { margin:7px 0 0; font-size:11px; line-height:1.55; color:var(--text-faint); }
-.sf-box { padding:4px 10px; border:1px solid var(--border); border-radius:10px; background:var(--panel); }
+.sf-box { padding:4px 10px; border:1px solid var(--border); border-radius:var(--ui-radius, 4px); background:var(--panel); }
 .sf-row { display:flex; align-items:center; gap:8px; padding:7px 0; }
 .sf-row + .sf-row { border-top:1px solid var(--border-soft); }
 .sf-row label { flex:0 0 64px; font-size:12px; color:var(--text-dim); }
-.sf-row select { flex:1; min-width:0; height:32px; padding:0 8px; border:1px solid var(--border); border-radius:7px; background:#fff; color:var(--text); font-size:12.5px; }
+.sf-row select { flex:1; min-width:0; height:32px; padding:0 8px; border:1px solid var(--border); border-radius:var(--ui-radius, 4px); background:#fff; color:var(--text); font-size:12.5px; }
 .sf-row select:focus { outline:none; border-color:#4a63e7; }
 .sf-row select:disabled { background:var(--panel-2); color:var(--text-faint); }
 .sf-estimate { display:flex; align-items:center; justify-content:space-between; margin-top:14px; padding-top:12px; border-top:1px solid var(--border-soft); font-size:11.5px; color:var(--text-faint); }
 .sf-estimate b { font-size:14px; color:var(--text); }
 .sf-primary { width:100%; margin-top:10px; padding:10px 0; font-size:14px; background:#4a63e7; border-color:#4a63e7; }
 .sf-divider { height:1px; margin:18px 0 14px; background:var(--border-soft); }
-.sf-stale-notice { margin:0 0 12px; padding:8px 10px; border:1px solid #fdba74; border-left:3px solid #f97316; border-radius:0 8px 8px 0; background:#fff1e6; color:#c2410c; font-size:12.5px; font-weight:700; line-height:1.4; }
-.sf-review { display:flex; flex-direction:column; gap:8px; padding:10px; border:1px solid var(--border-soft); border-radius:12px; background:var(--panel-2); }
-.sf-current { padding:8px 10px; border:1px solid var(--border-soft); border-radius:8px; background:#fff; font-size:12.5px; font-weight:700; color:var(--text); }
+.sf-stale-notice { margin:0 0 12px; padding:8px 10px; border:1px solid #fdba74; border-left:3px solid #f97316; border-radius:0 var(--ui-radius, 4px) var(--ui-radius, 4px) 0; background:#fff1e6; color:#c2410c; font-size:12.5px; font-weight:700; line-height:1.4; }
+.sf-review { display:flex; flex-direction:column; gap:8px; padding:10px; border:1px solid var(--border-soft); border-radius:var(--ui-radius, 4px); background:var(--panel-2); }
+.sf-current { padding:8px 10px; border:1px solid var(--border-soft); border-radius:var(--ui-radius, 4px); background:#fff; font-size:12.5px; font-weight:700; color:var(--text); }
 .sf-current.empty { color:var(--text-faint); font-weight:600; }
 .sf-current-head { display:flex; align-items:center; gap:6px; min-width:0; }
 .sf-current-title { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .sf-current .simconfirmrow { margin-top:8px; }
-.sf-tag { flex:0 0 auto; padding:1px 6px; border-radius:6px; font-size:11px; font-weight:600; white-space:nowrap; }
+.sf-tag { flex:0 0 auto; padding:1px 6px; border-radius:var(--ui-radius, 4px); font-size:11px; font-weight:600; white-space:nowrap; }
 .sf-tag.stale, .sf-tag.pending { background:#fef3c7; color:#b45309; }
 .sf-tag.bad { background:#fee2e2; color:#b91c1c; }
-.sf-preview { margin-left:auto; flex:0 0 auto; white-space:nowrap; padding:3px 7px; border:1px solid #c7d2fe; border-radius:6px; background:#fff; color:#4a63e7; font-size:11.5px; font-weight:600; cursor:pointer; }
+.sf-preview { margin-left:auto; flex:0 0 auto; white-space:nowrap; padding:3px 7px; border:1px solid #c7d2fe; border-radius:var(--ui-radius, 4px); background:#fff; color:#4a63e7; font-size:11.5px; font-weight:600; cursor:pointer; }
 .sf-preview:hover { background:#eef1ff; }
 .step-foot { position:sticky; bottom:0; z-index:2; display:flex; justify-content:space-between; gap:10px; margin-top:16px; padding:12px 0 4px; border-top:1px solid var(--border-soft); background:var(--panel, #fff); }
 .step-foot .btn { min-width:84px; }
-.sf-next { display:inline-flex; align-items:center; gap:6px; padding:8px 14px; border-radius:8px; border:1px solid #4a63e7; background:#4a63e7; color:#fff; font-size:13px; font-weight:600; cursor:pointer; }
+.sf-next { display:inline-flex; align-items:center; gap:6px; padding:8px 14px; border-radius:var(--ui-radius, 4px); border:1px solid #4a63e7; background:#4a63e7; color:#fff; font-size:13px; font-weight:600; cursor:pointer; }
 
 /* 双处理路径：流程条 + 方式切换 + 已产出结果 + 对比 */
 .simconfirmrow { display:flex; gap:8px; margin-top:14px; }
@@ -3131,11 +4187,79 @@ onBeforeUnmount(() => {
    底边对不齐、两栏参差不齐很难看。改成 stretch 后右栏（rightstack）会被拉伸到跟左栏同样高，
    .rightpanel 再用 flex:1 把这份高度实际占满（而不是卡片本身矮、下面露一截空白网格背景）。 */
 .layout2 { display:grid; grid-template-columns: minmax(0,1fr) 340px; gap:14px; align-items:start; }
-.layout2 > .panel { min-width: 0; padding-top: 4px; }
+.layout2 > .panel { min-width:0; padding:0; border:0; border-radius:0; box-shadow:none; background:transparent; }
 @media (max-width:1000px){ .layout2{grid-template-columns:1fr; align-items:start;} }
 .rightstack { display:flex; flex-direction:column; gap:14px; min-width:0; }
 .rightstack > .panel { margin-top: 0 !important; }
-.rightpanel { padding: 12px; }
+.rightpanel { padding:14px; display:flex; flex-direction:column; height:clamp(620px,calc(100vh - 130px),960px); min-height:0; overflow:hidden !important; }
+.rightpanel > .editor-global-info { border-bottom:0; padding-bottom:5px; margin-bottom:6px; }
+.workflow-body { flex:1; min-height:0; overflow:auto; padding:0 0 10px; scrollbar-width:thin; scrollbar-gutter:stable; }
+.workflow-steps + .workflow-body { padding-top:14px; }
+.workflow-footer { display:flex; align-items:center; gap:8px; flex:none; border-top:1px solid var(--border); padding-top:12px; }
+.workflow-footer .btn { font-size:12px; border-radius:var(--ui-radius, 4px); }
+.workflow-next { margin-left:auto; }
+.workflow-body .library-return-placeholder { min-height:180px; margin-top:0; }
+.workflow-body .library-dock-slot { height:auto; }
+.workflow-body.library-docked { display:flex; flex-direction:column; overflow:hidden; gap:10px; }
+.workflow-body.library-docked .dance-overview { flex:none; max-height:48%; overflow:auto; }
+.workflow-body.library-docked .library-dock-slot { flex:1; min-height:0; }
+.workflow-body.library-docked .library-dock-slot > .material-library-panel { height:100%; }
+.dance-overview { display:flex; flex-direction:column; gap:10px; padding:2px 0; }
+.workflow-card-stack { display:flex; flex-direction:column; gap:10px; padding:2px 0; }
+.workflow-card-stack>.overview-card { flex:none; }
+.workflow-card-stack .sf-combo,.workflow-card-stack .sf-box,.workflow-card-stack .sf-review { padding:0; border:0; background:transparent; }
+.workflow-card-stack .sf-combo-label { color:var(--text-dim); font-size:11px; font-weight:500; }
+.workflow-card-stack .sf-combo-label:first-child { margin-top:0; }
+.workflow-card-stack .sf-row:first-child { padding-top:0; }
+.workflow-card-stack .sf-row:last-child { padding-bottom:0; }
+.workflow-card-stack .sf-row + .sf-row { border-top:0; }
+.workflow-card-stack .sf-estimate { margin-top:10px; padding-top:8px; }
+.workflow-card-stack .sf-current { background:var(--panel-2); font-weight:500; }
+.workflow-card-stack :is(.retarget-model-note,.sf-combo-hint,.sf-hint,.sf-stale-notice) { color:var(--ui-hint-color); font-size:var(--ui-hint-size,10px); font-weight:400; }
+.workflow-card-stack .sf-stale-notice { margin:0; }
+.overview-summary-toggle { flex:none; display:flex; align-items:center; gap:8px; padding:10px; border:1px solid #e3e8ef; border-radius:var(--ui-radius, 4px); background:#f6f8fc; color:#64748b; font-size:11px; cursor:pointer; }
+.overview-summary-toggle strong { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#344054; text-align:left; }
+.overview-summary-toggle > span { flex:none; }
+.overview-card { border:1px solid #e3e8ef; border-radius:var(--ui-radius, 4px); padding:0 12px 11px; background:#fff; overflow:hidden; }
+.overview-card-head { display:flex; align-items:center; gap:7px; margin:0 -12px 10px; padding:6px 10px; background:#f1f4f8; border-bottom:1px solid #e3e8ef; color:#1e293b; font-size:12px; font-weight:600; }
+.overview-icon { display:inline-flex; align-items:center; justify-content:center; width:19px; height:19px; border-radius:var(--ui-radius, 4px); background:#16a34a; color:#fff; box-shadow:0 1px 2px #16a34a40; }
+.overview-icon svg { width:14px; height:14px; }
+.overview-head-note { margin-left:auto; color:#64748b; font-size:10px; font-weight:400; }
+.overview-name input { width:100%; box-sizing:border-box; height:32px; padding:5px 9px; border:1px solid #93c5fd; border-radius:var(--ui-radius, 4px); background:#eff6ff; color:#1e293b; font-size:12px; }
+.overview-name input:focus { outline:2px solid #bfdbfe; outline-offset:1px; }
+.overview-name { display:flex; flex-direction:column; gap:6px; }
+.overview-name > span { color:#8994a5; font-size:11px; }
+.overview-name > strong { font-size:15px; color:#28374e; line-height:1.5; overflow-wrap:anywhere; }
+.overview-metrics { display:grid; grid-template-columns:minmax(0,.8fr) minmax(0,1.25fr) minmax(0,1.25fr); margin-top:6px; }
+.overview-metrics > div { display:flex; flex-direction:column; align-items:flex-start; gap:4px; padding:2px 4px; border-right:1px solid #eceff4; min-width:0; }
+.overview-metrics > div:first-child { padding-left:0; }
+.overview-metrics > div:last-child { padding-right:0; border-right:0; }
+.overview-metrics span { font-size:11px; color:#7c889b; }
+.overview-metric-value { display:flex; align-items:baseline; gap:4px; width:100%; min-height:20px; white-space:nowrap; }
+.overview-metric-value > strong { flex:none; }
+.overview-metric-value > small { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.overview-metrics strong { font-size:14px; font-weight:700; font-variant-numeric:tabular-nums; color:#1e293b; }
+.overview-metrics .overview-status { font-size:11px; padding:1px 4px; border-radius:var(--ui-radius, 4px); color:#ea580c; background:#fff7ed; }
+.overview-metrics .overview-status.ready { color:#15803d; background:#f0fdf4; }
+.overview-metrics small { font-size:11px; color:#8b96a7; font-weight:400; }
+.overview-section { border-top:1px solid #edf0f5; padding-top:14px; }
+.overview-section h4 { margin:0 0 12px; font-size:12px; font-weight:600; color:#475569; }
+.overview-detail { display:flex; justify-content:space-between; gap:12px; margin:10px 0; font-size:11px; color:#8590a1; }
+.overview-detail b { font-weight:500; color:#53647d; text-align:right; }
+.overview-detail .overview-pending { color:#a18452; }
+.overview-muted { margin:8px 0 0; color:#8b96a7; font-size:11px; line-height:1.8; }
+.overview-empty-note { display:flex; align-items:flex-start; gap:6px; }
+.overview-empty-icon { display:inline-flex; align-items:center; justify-content:center; flex:none; width:16px; height:16px; margin-top:2px; border-radius:50%; background:#f26b3a; color:#fff; font-size:11px; font-weight:800; line-height:1; }
+.overview-music { display:flex; gap:7px; margin:8px 0; color:#536b96; font-size:12px; line-height:1.6; }
+.overview-music span { overflow-wrap:anywhere; min-width:0; }
+.overview-music-row { display:flex; align-items:center; gap:8px; min-width:0; padding:7px 0; font-size:11px; line-height:18px; white-space:nowrap; }
+.music-row-name { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; color:#536b96; }
+.music-row-range { flex:0 1 auto; max-width:45%; overflow:hidden; text-overflow:ellipsis; color:#64748b; font-variant-numeric:tabular-nums; }
+.music-row-tempo { flex:none; color:#536b96; font-variant-numeric:tabular-nums; }
+.music-row-duration { flex:none; color:#64748b; font-variant-numeric:tabular-nums; }
+.workflow-body .overview-library-return { width:100%; min-height:0; display:flex; flex-direction:row; align-items:center; justify-content:space-between; gap:8px; padding:4px 0; border:0; border-radius:0; background:transparent; text-align:left; }
+.workflow-body .overview-library-return > span { font-size:11px; color:#8b96a7; }
+.workflow-body .overview-library-return > strong { font-size:11px; font-weight:500; white-space:nowrap; }
 .righttabs {
   flex-wrap: nowrap; gap: 16px; margin: 0 0 14px; padding: 0 0 8px;
   border-bottom: 1px solid var(--border);
@@ -3146,7 +4270,7 @@ onBeforeUnmount(() => {
   white-space: nowrap; overflow: visible;
 }
 .righttabs .tab::after {
-  content:''; position:absolute; left:0; right:0; bottom:-9px; height:2px; border-radius:99px; background:transparent;
+  content:''; position:absolute; left:0; right:0; bottom:-9px; height:2px; border-radius:var(--ui-radius, 4px); background:transparent;
 }
 .righttabs .tab.active { background: transparent; border-color: transparent; color: var(--accent); }
 .righttabs .tab.active::after { background: var(--accent); }
@@ -3169,11 +4293,28 @@ onBeforeUnmount(() => {
 /* 宽度现在是拉满的（可能远超 560px 那个旧上限），如果还按 16:9 算高度，宽屏下画面会被顶得很高，
    把下面时间轴/拼接区挤到折叠线以下。改成一个不随宽度联动的、比较克制的默认高度，用户嫌小可以自己
    拖底边的 handle 往下拉大（拖拽逻辑本来就是直接改 style.height，不依赖 aspect-ratio）。 */
-.previewbox { background:#04070d; border-radius:10px; height:320px; width:100%; min-height:180px; display:flex; flex-direction:column; position:relative; overflow:hidden; flex-shrink:0; }
+.previewbox { background:#04070d; border-radius:var(--ui-radius, 4px); height:320px; width:100%; min-height:180px; display:flex; flex-direction:column; position:relative; overflow:hidden; flex-shrink:0; }
+:global(body.theme-light .previewbox),:global(body.theme-light .mini-preview) { background:#f3f6fa; }
+:global(body.theme-light .previewbox .preview-resize-handle::after) { background:#b6c2d3; }
+:global(body.theme-light .transportsplit) { background:#f3f6fa; color-scheme:light; }
+.retarget-result-row > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.retarget-result-row .retarget-refine-button { border-color:var(--accent); background:var(--accent-soft); color:var(--accent); }
 .preview-content { position:relative; flex:1 1 0; min-height:0; }
 .default-preview-wrap { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; }
+.default-preview-wrap > canvas { position:absolute; inset:0; width:100%; height:100%; min-width:0; }
+.original-bvh-host { position:absolute; inset:0; }
+.original-bvh-content #previewEmptyHint { display:none !important; }
+.original-bvh-content :is(#editBadge,#editLabel,#skelCanvas,#emptyIdleCanvas) { display:none !important; }
+.original-bvh-status {
+  position:absolute; inset:0; display:grid; place-items:center; margin:0; padding:24px;
+  background:var(--panel-2); color:var(--text-faint); font-size:12px; text-align:center;
+}
 .focused-canvas { position:absolute; inset:0; width:100%; height:100%; }
 .rlane-empty { font-size:12px; color:rgba(255,255,255,.4); text-align:center; padding:0 24px; }
+#previewEmptyHint { position:absolute; inset:0; z-index:4; display:flex; align-items:center; justify-content:center; padding:20px; gap:5px; line-height:28px; background:rgba(226,231,237,.32); color:#475569; font-weight:500; box-sizing:border-box; }
+#previewEmptyHint .library-hint-link { align-self:center; line-height:20px; }
+#previewEmptyHint::before { align-self:center; margin-bottom:0; }
+#previewEmptyHint { backdrop-filter:blur(4px); -webkit-backdrop-filter:blur(4px); }
 /* 宽度一开始就拉满、不再跟着拖动变，用户改拖底边调整高度来控制画面整体大小——渲染器/mock 画布都是
    按容器实际宽高现算的，不用死守 16:9，高度想多高就多高。 */
 .preview-resize-handle {
@@ -3181,56 +4322,19 @@ onBeforeUnmount(() => {
   display:flex; align-items:center; justify-content:center;
 }
 .preview-resize-handle::after {
-  content:''; height:4px; width:36px; border-radius:3px; background:rgba(255,255,255,.3);
+  content:''; height:4px; width:36px; border-radius:var(--ui-radius, 4px); background:rgba(255,255,255,.3);
   transition: background .12s ease;
 }
 .preview-resize-handle:hover::after, .preview-resize-handle.dragging::after { background:rgba(255,255,255,.65); }
 .previewbox .badge { position:absolute; top:12px; left:12px; }
 .previewbox .label { position:absolute; bottom:12px; right:14px; font-size:11px; color:var(--text-faint); max-width:70%; text-align:right; }
-/* 参照剪辑软件"节目/参考"双标签+下划线的切换样式：常驻在画面顶部（不是点开才出现的悬浮层）。
-   标签文字负责单选查看，后面的 ≡ 图标（跟参考图里"节目：序列04 ≡"的 ≡ 是同一个东西）负责勾进/移出
-   分屏对比。resize handle 的 z-index 是 6，标签条本身走正常文档流不需要额外 z-index。 */
-.preview-tabbar { display:flex; align-items:center; gap:14px; padding:8px 12px 0; flex-shrink:0; }
-.ptab-group { display:flex; align-items:center; gap:2px; }
-.ptab { background:none; border:none; padding:0 0 7px; font-size:11.5px; font-weight:700; color:rgba(255,255,255,.45); cursor:pointer; border-bottom:2px solid transparent; }
-.ptab.active { color:#fff; border-bottom-color: var(--accent); }
-.ptab-combo { background:none; border:none; color:rgba(255,255,255,.35); font-size:12px; line-height:1; cursor:pointer; padding:0 4px 7px; }
-.ptab-combo:hover { color:#fff; }
-.ptab-combo.on { color: var(--accent); }
-/* 分屏对比网格：2 个左右对半、3 个左中右三等分、4 个（上限）2×2 四宫格，跟参考图里"上面两个下面两个"一致。 */
-.preview-combo-grid { position:absolute; inset:0; display:grid; gap:2px; background:#000; }
-.preview-combo-grid.n2 { grid-template-columns: 1fr 1fr; }
-.preview-combo-grid.n3 { grid-template-columns: 1fr 1fr 1fr; }
-.preview-combo-grid.n4 { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
-.combo-pane { position:relative; overflow:hidden; background:#04070d; }
-.combo-pane canvas { width:100%; height:100%; display:block; }
-.combo-pane-label { position:absolute; top:6px; left:8px; font-size:9.5px; color:rgba(255,255,255,.7); z-index:2; pointer-events:none; }
-/* 跟主播放条的 .transport-playbtn 保持同一种样式（半透明绿底圆角矩形），只是格子小所以按钮也做小一号。 */
-.combo-pane-playbtn {
-  position:absolute; bottom:6px; left:50%; transform:translateX(-50%); z-index:2; width:18px; height:18px; border-radius:6px;
-  background:rgba(31,157,92,.55); border:none; color:#fff; font-size:8px;
-  cursor:pointer; display:flex; align-items:center; justify-content:center; line-height:1;
-  transition: background .12s ease;
-}
-.combo-pane-playbtn:hover { background:rgba(31,157,92,.8); }
-/* 跟主播放条 .transport-premiere 里那条同款原生样式（accent-color 走同一个变量），贴在每格底部，
-   各自独立、不跟其他格子共用；播放按钮居中放在它正下方。细一点、带透明度，别在画面上显得太抢。 */
-.combo-pane-scrub {
-  position:absolute; left:8px; right:8px; bottom:28px; z-index:2; width:auto;
-  accent-color: var(--accent); height:4px; opacity:.7;
-}
-.combo-pane-scrub::-webkit-slider-thumb { width:10px; height:10px; margin-top:-3px; }
-.combo-playall-btn {
-  margin-left:auto; background:none; border:1px solid rgba(255,255,255,.25); border-radius:5px;
-  color:rgba(255,255,255,.7); font-size:10.5px; cursor:pointer; padding:3px 8px; margin-bottom:6px;
-}
-.combo-playall-btn:hover { color:#fff; border-color:rgba(255,255,255,.5); }
-.transportrow { display:flex; align-items:center; gap:12px; }
+.previewbox.is-empty, .previewbox.is-empty .default-preview-wrap { background:#f3f6fa; }
+.previewbox.is-empty .rlane-empty { color:#475569; font-weight:500; }
 .transportrow input[type=range]{ flex:1; }
 /* 之前播放条是贴在黑色画面下面、单独一块白底区域，跟画面之间隔着一道缝，看起来是两个不相关的东西拼在一起；
    现在把它也刷成跟画面一样的深色、紧贴着零间距、圆角只留在底部，视觉上跟画面融成一整块，跟参考图里
    视频画面和下面的播放条是同一块深色区域是一个道理。 */
-.transportsplit { display:flex; flex-direction:column; gap:8px; background:#04070d; border-radius:0 0 10px 10px; padding:10px 18px 16px; color-scheme:dark; }
+.transportsplit { display:flex; flex-direction:column; gap:8px; background:#04070d; border-radius:0 0 var(--ui-radius, 4px) var(--ui-radius, 4px); padding:10px 18px 16px; color-scheme:dark; }
 .timeline-transport {
   margin-top:0; border-top:1px solid var(--border); background:#fff; border-radius:0;
   padding:10px 0 12px; color-scheme:light;
@@ -3251,13 +4355,13 @@ onBeforeUnmount(() => {
    绿→黄→红代表电平区间，不是随电平变色），填充条高度实时反映当前播放音轨（音乐或人声数拍）
    的电平，从下往上涨；主要不是防爆音，是让编排时能"看见"节奏起伏。放在播放按钮这一列里，
    跟着这一列的高度（两行播放条的高度）走，比横排塞在时间文字后面更有竖版表的观感。 */
-.audio-meter { width:8px; height:28px; border-radius:4px; overflow:hidden; background:var(--panel-2); border:1px solid var(--border); flex:0 0 auto; display:flex; align-items:flex-end; }
+.audio-meter { width:8px; height:28px; border-radius:var(--ui-radius, 4px); overflow:hidden; background:var(--panel-2); border:1px solid var(--border); flex:0 0 auto; display:flex; align-items:flex-end; }
 .audio-meter-fill {
-  width:100%; height:0%; border-radius:0 0 4px 4px;
+  width:100%; height:0%; border-radius:0 0 var(--ui-radius, 4px) var(--ui-radius, 4px);
   background: linear-gradient(0deg, var(--ok), var(--warn) 72%, var(--danger) 92%);
 }
 .transport-playbtn {
-  justify-self:center; width:26px; height:26px; border-radius:8px;
+  justify-self:center; width:26px; height:26px; border-radius:var(--ui-radius, 4px);
   background: rgba(31,157,92,.55); color:#fff; border:none; cursor:pointer;
   font-size:11px; display:flex; align-items:center; justify-content:center;
   transition: transform .1s ease, background .12s ease;
@@ -3267,19 +4371,19 @@ onBeforeUnmount(() => {
 .timeline-transport .transport-playbtn { background:var(--ok); }
 .timeline-transport .transport-playbtn:hover { background:#11864a; }
 .transport-skipbtn {
-  width:28px; height:28px; border-radius:7px; border:1px solid var(--border); background:#fff;
+  width:28px; height:28px; border-radius:var(--ui-radius, 4px); border:1px solid var(--border); background:#fff;
   color:var(--text-dim); font-size:13px; font-weight:800; line-height:1; display:flex; align-items:center; justify-content:center;
 }
 .transport-skipbtn:hover { color:var(--accent); border-color:var(--accent); background:var(--accent-soft); }
 .combo { position:relative; }
 .combo input[type=text] {
   width:100%; background:var(--panel-2); border:1px solid var(--border); color:var(--text);
-  border-radius:6px; padding:8px 10px; font-size:13px; font-family:inherit;
+  border-radius:var(--ui-radius, 4px); padding:8px 10px; font-size:13px; font-family:inherit;
 }
 .combo input[type=text]:focus { outline:none; border-color:var(--accent); }
 .combo-list {
   position:absolute; left:0; right:0; top:calc(100% + 4px); z-index:20; max-height:220px; overflow-y:auto;
-  background:var(--panel); border:1px solid var(--border); border-radius:6px; box-shadow:var(--shadow);
+  background:var(--panel); border:1px solid var(--border); border-radius:var(--ui-radius, 4px); box-shadow:var(--shadow);
   display:none;
 }
 .combo.open .combo-list { display:block; }
@@ -3292,14 +4396,14 @@ onBeforeUnmount(() => {
 .locknote { font-size:11px; color:var(--text-faint); margin-top:6px; display:flex; align-items:center; gap:5px; }
 :deep(.locknote.on) { color: var(--accent); }
 .chiprow { display:flex; flex-wrap:wrap; gap:6px; }
-:deep(.sectionchip) { font-size:11px; padding:6px 10px; border-radius:999px; border:1px solid var(--border); background:var(--panel-2); color:var(--text-dim); cursor:pointer; }
+:deep(.sectionchip) { font-size:11px; padding:6px 10px; border-radius:var(--ui-radius, 4px); border:1px solid var(--border); background:var(--panel-2); color:var(--text-dim); cursor:pointer; }
 :deep(.sectionchip.in-range) { background:var(--accent-soft); color:var(--accent); border-color:var(--accent); font-weight:700; }
 .fieldhead-row { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:2px; }
 .fieldhead-row label { margin:0; }
 /* 从 chip 拖出来的跟手小标签，纯提示用，不接收任何事件（pointer-events 由 chip 自己的
    pointermove/pointerup 在 window 上监听，不依赖这个 ghost 元素本身）。 */
 .chip-drag-ghost {
-  position:fixed; z-index:999; pointer-events:none; padding:5px 10px; border-radius:8px;
+  position:fixed; z-index:999; pointer-events:none; padding:5px 10px; border-radius:var(--ui-radius, 4px);
   background:var(--accent); color:#fff; font-size:11.5px; font-weight:700; box-shadow:0 4px 14px rgba(0,0,0,.25);
 }
 :deep(#zoomLane.drop-armed) { outline:2px dashed var(--accent); outline-offset:-2px; background:var(--accent-soft); }
@@ -3332,7 +4436,7 @@ onBeforeUnmount(() => {
 .pending-overlay { position:absolute; inset:0; z-index:2; pointer-events:none; }
 :deep(.pending-box) {
   position:absolute; top:2px; bottom:2px; pointer-events:auto; box-sizing:border-box;
-  background: rgba(58,109,240,.18); border: 2px solid var(--accent); border-radius: 8px;
+  background: rgba(58,109,240,.18); border: 2px solid var(--accent); border-radius: var(--ui-radius, 4px);
   display:flex; align-items:center; justify-content:space-between; padding:0 14px; gap:6px;
   cursor:grab; overflow:visible;
 }
@@ -3340,7 +4444,7 @@ onBeforeUnmount(() => {
    自己的文字盖住（不然重影），周围的波形还是透得出来。 */
 :deep(.pending-box .pending-time) {
   font-size:10.5px; font-weight:700; color:#16213a; pointer-events:none; white-space:nowrap; z-index:1;
-  background: rgba(255,255,255,.92); padding:2px 6px; border-radius:6px; font-variant-numeric: tabular-nums;
+  background: rgba(255,255,255,.92); padding:2px 6px; border-radius:var(--ui-radius, 4px); font-variant-numeric: tabular-nums;
 }
 :deep(.pending-box .pending-time.dur) { color:var(--accent); }
 :deep(.pending-box .pending-edge) {
@@ -3348,8 +4452,8 @@ onBeforeUnmount(() => {
   background: var(--accent);
 }
 :deep(.pending-box .pending-edge:hover) { opacity:1; }
-:deep(.pending-box .pending-edge.left) { left:0; border-radius:6px 0 0 6px; }
-:deep(.pending-box .pending-edge.right) { right:0; border-radius:0 6px 6px 0; }
+:deep(.pending-box .pending-edge.left) { left:0; border-radius:var(--ui-radius, 4px) 0 0 var(--ui-radius, 4px); }
+:deep(.pending-box .pending-edge.right) { right:0; border-radius:0 var(--ui-radius, 4px) var(--ui-radius, 4px) 0; }
 /* 声纹改成 Premiere 那种"上下对称、中间一条基线"的画法，不再是只往上长的柱状图——
    静音段也画一条贴基线的细条（min-height），跟 Premiere 静音处摊平成一条线是同一个意思，
    不会因为柱子完全消失而看着像"没数据"。 */
@@ -3363,7 +4467,7 @@ onBeforeUnmount(() => {
   content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 1px;
   background: rgba(148,163,184,.4); z-index: 0; pointer-events: none;
 }
-:deep(.music-wave .wb) { flex:1; min-height: 2px; background: rgba(45,214,196,.55); border-radius: 1px; position: relative; z-index: 1; }
+:deep(.music-wave .wb) { flex:1; min-height: 2px; background: rgba(45,214,196,.55); border-radius: var(--ui-radius, 4px); position: relative; z-index: 1; }
 /* 不再是轨道左上角一个小标签——改成轨道正中间一行低透明度的大字水印，显示当前选中的音乐名称
    （无音乐时显示手动 BPM），字号占轨道高度一半左右，压在波形下面当背景装饰，不挡事件。 */
 :deep(.lane-tag) {
@@ -3376,7 +4480,7 @@ onBeforeUnmount(() => {
    区分开，一眼认出这是音乐不是动作。 */
 .music-clips { position:absolute; inset:0; z-index:2; }
 :deep(.music-clip) {
-  position:absolute; top:6px; height:44px; border-radius:7px; overflow:hidden; cursor:grab;
+  position:absolute; top:6px; height:44px; border-radius:var(--ui-radius, 4px); overflow:hidden; cursor:grab;
   background:#0f2f4a; border:1px solid rgba(45,214,196,.5); user-select:none; touch-action:none;
 }
 :deep(.music-clip.selected) { box-shadow:0 0 0 2px var(--accent); }
@@ -3385,33 +4489,44 @@ onBeforeUnmount(() => {
   white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:calc(100% - 24px); pointer-events:none;
 }
 :deep(.music-clip .clip-wave) { position:absolute; inset:0; z-index:1; opacity:.9; }
+:deep(.music-clip .clip-section-colors) { position:absolute; inset:0; pointer-events:none; overflow:hidden; border-radius:inherit; }
+:deep(.music-clip .clip-section-colors > span) { position:absolute; top:0; bottom:0; box-sizing:border-box; border-right:1px solid rgba(100,116,139,.15); }
 :deep(.music-clip .clip-wave .wb) { background: rgba(45,214,196,.65); }
-/* 淡入淡出遮罩：纯视觉提示，从对应那侧边缘往中间渐隐，宽度是 fadeIn/fadeOut 占片段自身时长的比例，
+/* 三角形音量包络：淡入由低到高，淡出由高到低，宽度表示时长，
    由 JS 内联 style 写 width，不接收事件（拖拽靠下面的小圆点）。 */
 :deep(.music-clip .fade-shade) {
   position:absolute; top:0; bottom:0; z-index:2; pointer-events:none;
-  background: linear-gradient(90deg, rgba(4,7,13,.75), rgba(4,7,13,0));
+  background:rgba(57,117,79,.28);
 }
-:deep(.music-clip .fade-shade.fade-in) { left:0; }
-:deep(.music-clip .fade-shade.fade-out) { right:0; background: linear-gradient(270deg, rgba(4,7,13,.75), rgba(4,7,13,0)); }
+:deep(.music-clip .fade-shade.fade-in) { left:0; clip-path:polygon(0 100%,100% 0,100% 100%); }
+:deep(.music-clip .fade-shade.fade-out) { right:0; clip-path:polygon(0 0,100% 100%,0 100%); }
+:deep(.music-clip .clip-trim-edge) { position:absolute; top:17px; bottom:0; width:8px; z-index:7; cursor:ew-resize; border-left:2px solid #509066; box-sizing:border-box; }
+:deep(.music-clip .clip-trim-edge.left) { left:0; }
+:deep(.music-clip .clip-trim-edge.right) { right:0; border-left:0; border-right:2px solid #509066; }
+:deep(.music-clip .clip-trim-edge:hover) { background:#50906633; }
+:deep(.music-clip .clip-trim-preview) { display:none; position:absolute; top:0; bottom:0; width:0; background:rgba(100,116,139,.55); backdrop-filter:grayscale(1); z-index:6; pointer-events:none; }
+:deep(.music-clip.is-trimming .clip-trim-preview) { display:block; }
 :deep(.music-clip .fade-handle) {
-  position:absolute; top:4px; width:9px; height:9px; margin-left:-4.5px; border-radius:50%;
-  background:#fff; border:2px solid var(--accent); z-index:5; cursor:ew-resize;
+  position:absolute; top:0; width:20px; height:20px; margin-left:-10px;
+  background:transparent; border:0; z-index:8; cursor:ew-resize;
 }
-:deep(.music-clip .fade-handle-out) { margin-left:0; margin-right:-4.5px; }
+:deep(.music-clip .fade-handle::before) { content:''; position:absolute; inset:3px; box-sizing:border-box; border:2px solid #fff; border-radius:50%; background:#2563eb; box-shadow:0 0 0 1px #1d4ed8,0 1px 4px #163a7c66; }
+:deep(.music-clip .fade-handle::after) { content:'↔'; position:absolute; inset:3px; color:white; text-align:center; font-size:10px; line-height:14px; font-weight:700; }
+:deep(.music-clip .fade-handle:hover::before) { background:#1d4ed8; box-shadow:0 0 0 3px #3b82f64d; }
+:deep(.music-clip .fade-handle-out) { margin-left:0; margin-right:-10px; }
 .trim-mask { position:absolute; top:0; bottom:0; left:0; background: rgba(4,7,13,.72); z-index:3; }
 .trim-mask.right { left:auto; right:0; }
 .trim-window { position:absolute; top:0; bottom:0; border-left:2px solid var(--accent); border-right:2px solid var(--accent); background: rgba(45,214,196,.06); z-index:3; }
 .trim-handle { position:absolute; top:0; bottom:0; width:14px; margin-left:-7px; cursor: ew-resize; z-index:4; display:flex; align-items:center; justify-content:center; }
-.trim-handle::after { content:''; width:4px; height:26px; border-radius:3px; background: var(--accent); box-shadow:0 0 0 2px rgba(4,7,13,.6); }
+.trim-handle::after { content:''; width:4px; height:26px; border-radius:var(--ui-radius, 4px); background: var(--accent); box-shadow:0 0 0 2px rgba(4,7,13,.6); }
 :deep(.trim-handle.locked) { cursor: default; opacity:.5; }
-.trim-time { position:absolute; bottom:2px; font-size:9px; font-weight:800; color: var(--accent); background: rgba(4,7,13,.7); padding:1px 4px; border-radius:4px; z-index:4; white-space:nowrap; }
+.trim-time { position:absolute; bottom:2px; font-size:9px; font-weight:800; color: var(--accent); background: rgba(4,7,13,.7); padding:1px 4px; border-radius:var(--ui-radius, 4px); z-index:4; white-space:nowrap; }
 .trim-time.start { transform: translateX(2px); }
 .trim-time.end { transform: translateX(-100%) translateX(-2px); }
 .lanehead { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:8px; }
 /* 标题条+搜索/选歌+波形轨道之前是三块各自带底色/边框的独立区域，叠在一起显得很碎。改成整个
    #fullSongOverviewBlock 共用一块底色/边框当"卡片"，标题条自己不再单独上色，视觉上是一整块。 */
-#fullSongOverviewBlock { background:var(--panel-2); border:1px solid var(--border-soft); border-radius:6px; padding:5px 12px; margin-bottom:12px; }
+#fullSongOverviewBlock { background:var(--panel-2); border:1px solid var(--border-soft); border-radius:var(--ui-radius, 4px); padding:5px 12px; margin-bottom:12px; }
 .lanehead-emphasis { background:none; border:none; padding:0; align-items:center; margin-bottom:0; }
 /* track-label 默认继承全局 line-height（比字号大不少），flex 居中对齐的是整个行盒而不是字形本身，
    行盒里字形上面留白少、下面留白多，看着就是"上短下长"。这里把这一行的文字/按钮都锁定 line-height:1，
@@ -3433,7 +4548,7 @@ onBeforeUnmount(() => {
 :deep(#actionLane .reshandle) { position:absolute; top:0; bottom:0; width:9px; cursor: ew-resize; z-index:2; }
 :deep(#actionLane .reshandle-right) { right:0; }
 :deep(#actionLane .reshandle-left) { left:0; }
-:deep(#actionLane .reshandle::after) { content:''; position:absolute; top:8px; bottom:8px; width:2px; border-radius:2px; background: currentColor; opacity:.5; }
+:deep(#actionLane .reshandle::after) { content:''; position:absolute; top:8px; bottom:8px; width:2px; border-radius:var(--ui-radius, 4px); background: currentColor; opacity:.5; }
 :deep(#actionLane .reshandle-right::after) { right:2px; }
 :deep(#actionLane .reshandle-left::after) { left:2px; }
 :deep(#actionLane .track-block:hover .reshandle::after) { opacity:.9; }
@@ -3443,6 +4558,8 @@ onBeforeUnmount(() => {
    这时两边动作块都不再单独描边——见 updatePlayheadTimeLabel()。 */
 :deep(#actionLane .gap-block.current) { outline: 2px solid var(--warn); outline-offset: 1px; z-index: 6; }
 #actionLane { cursor: text; position: relative; }
+#actionLane:has(.retarget-refinement-track) { overflow:visible; }
+#actionLane:has(.retarget-refinement-track) > .action-lane-content { overflow:hidden; }
 .seqtool {
   /* flex:1 1 0 + min-height:0 让 7 个图标始终平分 seqtools-col 的可用高度，不管这块区域多高，
      总和永远刚好等于容器高度，不会溢出到轨道区域以外(之前 flex-shrink:0 是留给横排版本的，
@@ -3451,7 +4568,7 @@ onBeforeUnmount(() => {
   width:22px; padding:0; font-size:10.5px; line-height:1;
   display:flex; align-items:center; justify-content:center;
   background: var(--panel-2); border:1px solid var(--border); color:var(--text-dim);
-  border-radius:5px; cursor:pointer; transition: background .12s ease, color .12s ease, border-color .12s ease;
+  border-radius:var(--ui-radius, 4px); cursor:pointer; transition: background .12s ease, color .12s ease, border-color .12s ease;
 }
 .seqtool:hover { color:var(--text); border-color: var(--text-dim); }
 .seqtool:disabled { opacity:.4; cursor:default; }
@@ -3490,7 +4607,7 @@ onBeforeUnmount(() => {
 :deep(.gap-numlabel) {
   position:absolute; top:2px; left:50%; transform: translateX(-50%);
   font-size:9.5px; font-weight:800; color:var(--text); white-space:nowrap; z-index:9; pointer-events:none;
-  background: var(--panel); padding:1px 5px; border-radius:4px; box-shadow: 0 1px 4px rgba(23,59,50,.3); border: 1px solid var(--border);
+  background: var(--panel); padding:1px 5px; border-radius:var(--ui-radius, 4px); box-shadow: 0 1px 4px rgba(23,59,50,.3); border: 1px solid var(--border);
   opacity: 0; transition: opacity .12s ease;
 }
 :deep(.gap-block:hover .gap-numlabel), :deep(.gap-block.dragging .gap-numlabel) { opacity: 1; }
@@ -3503,14 +4620,14 @@ onBeforeUnmount(() => {
 .grid-overlay { position:absolute; left:108px; right:0; pointer-events:none; z-index:3; }
 .beat-controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; margin:10px 0; font-size:11px; }
 .beat-controls label { display:inline-flex; align-items:center; gap:5px; }
-.beat-track-scroll { overflow-x:auto; padding-top:20px; }
+.beat-track-scroll { overflow-x:auto; padding-top:0; }
 .beat-track-scroll .tracks-wrap { min-width:100%; }
 .beat-help { color:var(--text-faint); font-size:10.5px; }
-.clip-beat-settings { display:flex; flex-wrap:wrap; align-items:center; gap:10px; width:100%; padding:8px; border:1px solid var(--border-soft); border-radius:6px; }
+.clip-beat-settings { display:flex; flex-wrap:wrap; align-items:center; gap:10px; width:100%; padding:8px; border:1px solid var(--border-soft); border-radius:var(--ui-radius, 4px); }
 .clip-beat-settings[hidden], .beat-ruler-row[hidden] { display:none; }
 .clip-beat-name { max-width:190px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .clip-beat-settings input { width:76px; }
-.clip-beat-settings input, .clip-beat-settings select { color:var(--text); background:var(--panel-2); border:1px solid var(--border); border-radius:4px; padding:4px; }
+.clip-beat-settings input, .clip-beat-settings select { color:var(--text); background:var(--panel-2); border:1px solid var(--border); border-radius:var(--ui-radius, 4px); padding:4px; }
 .beat-ruler-row, .beat-ruler-row .track-name { min-height:38px; }
 .beat-ruler { height:38px; overflow:hidden; }
 :deep(.beat-number) { position:absolute; top:19px; padding-left:4px; font-size:10px; color:var(--text-dim); white-space:nowrap; overflow:hidden; }
@@ -3522,7 +4639,7 @@ onBeforeUnmount(() => {
 :deep(.beat-seam) { position:absolute; top:0; bottom:0; border-left:1px dashed var(--accent); opacity:.65; }
 :deep(.grid-overlay .gline) { position:absolute; top:0; bottom:0; width:1px; background: rgba(18,102,255,.08); }
 :deep(.grid-overlay .gline.first) { background: rgba(18,102,255,.18); }
-.playhead-overlay { position:absolute; width:2px; background:var(--danger); box-shadow:0 0 0 3px rgba(229,72,77,.12); pointer-events:none; z-index:8; }
+.playhead-overlay { position:absolute; width:2px; transform:translateX(-50%); background:var(--danger); box-shadow:0 0 0 3px rgba(229,72,77,.12); pointer-events:none; z-index:8; }
 .playhead-handle {
   position:absolute; top:-13px; left:50%; transform:translateX(-50%);
   width:12px; height:12px; background:var(--danger); border:2px solid #fff; border-radius:50%;
@@ -3532,7 +4649,7 @@ onBeforeUnmount(() => {
 .playhead-tc {
   position:absolute; bottom:100%; left:50%; transform:translateX(-50%); margin-bottom:5px;
   background:var(--danger); color:#fff; font-size:10px; font-weight:800;
-  padding:2px 7px; border-radius:4px; white-space:nowrap; pointer-events:none;
+  padding:2px 7px; border-radius:var(--ui-radius, 4px); white-space:nowrap; pointer-events:none;
 }
 .track-label { width: 86px; flex-shrink:0; font-size:12px; font-weight:700; color:var(--text-dim); }
 .track-name {
@@ -3556,20 +4673,20 @@ onBeforeUnmount(() => {
 @media (max-width:1000px){ .grid-overlay { left:108px; } }
 /* 工具列：撤销/重做/磁吸/节拍音/删除/回起点/清空 七个图标竖排一列，放在音乐片段+动作序列两条轨道最左边(轨道文字标签的左边)让出来的空白区域，不和轨道内容/文字交叉。
    高度由 JS 锁定为这两条轨道的实际像素区间，space-between 把图标撑满，不会溢出到轨道区域以外。 */
-.seqtools-col { position:absolute; left:5px; width:32px; display:flex; flex-direction:column; align-items:center; gap:2px; z-index:9; background:#fff; border:1px solid var(--border); border-radius:7px; padding:2px; }
+.seqtools-col { position:absolute; left:5px; width:32px; display:flex; flex-direction:column; align-items:center; gap:2px; z-index:9; background:#fff; border:1px solid var(--border); border-radius:var(--ui-radius, 4px); padding:2px; }
 :deep(#actionLane .track-block) {
-  top:8px; height:32px; bottom:auto; border:0; border-radius:7px; background:var(--accent);
+  top:8px; height:32px; bottom:auto; border:0; border-radius:var(--ui-radius, 4px); background:var(--accent);
   color:#fff; font-size:12px; font-weight:760; box-shadow:none;
 }
 :deep(#actionLane .track-block.selected) { box-shadow: 0 0 0 2px rgba(18,102,255,.22); }
 :deep(#actionLane .track-block.current) { outline:2px solid var(--danger); outline-offset:1px; }
 :deep(.gap-block) { top:8px; bottom:auto; height:32px; width:8px; }
-:deep(.gap-growfill) { bottom:8px; height:6px; border-radius:999px; }
+:deep(.gap-growfill) { bottom:8px; height:6px; border-radius:var(--ui-radius, 4px); }
 
 .modelpicker { display:flex; gap:8px; }
-.modelpicker .mbtn { flex:1; padding:8px 6px; border-radius:9px; border:1px solid var(--border); background:var(--panel-2); color:var(--text-dim); font-size:11.5px; font-weight:700; text-align:center; cursor:pointer; }
+.modelpicker .mbtn { flex:1; padding:8px 6px; border-radius:var(--ui-radius, 4px); border:1px solid var(--border); background:var(--panel-2); color:var(--text-dim); font-size:11.5px; font-weight:700; text-align:center; cursor:pointer; }
 .modelpicker .mbtn.active { border-color:var(--accent); background:var(--accent-soft); color:var(--accent); }
-.mini-preview { background:#04070d; border-radius:10px; height:110px; overflow:hidden; cursor:pointer; border:1px solid transparent; transition: border-color .12s ease; }
+.mini-preview { background:#04070d; border-radius:var(--ui-radius, 4px); height:110px; overflow:hidden; cursor:pointer; border:1px solid transparent; transition: border-color .12s ease; }
 .mini-preview:hover { border-color: var(--accent); }
 .mini-preview.focused { border-color: var(--accent); }
 .mini-preview canvas { width:100%; height:100%; }
@@ -3577,28 +4694,184 @@ onBeforeUnmount(() => {
 .trainprogress-row { display:flex; justify-content:space-between; font-size:11px; color:var(--text-dim); margin-bottom:5px; }
 .trainprogress-pct { font-weight:800; color:var(--accent); }
 .trainchart-head { display:flex; justify-content:space-between; font-size:10.5px; color:var(--text-faint); margin-top:12px; margin-bottom:4px; font-weight:700; }
-.trainchart { background:var(--panel-2); border:1px solid var(--border-soft); border-radius:10px; height:90px; overflow:hidden; }
+.trainchart { background:var(--panel-2); border:1px solid var(--border-soft); border-radius:var(--ui-radius, 4px); height:90px; overflow:hidden; }
 .trainchart canvas { width:100%; height:100%; display:block; }
 /* 右栏拉伸到跟左边一样高之后，动作库列表如果还是死高度(220px)，下面就会空出一大截白底，
    跟"完成编排"按钮之间隔着难看的空白。改成 flex:1 让列表把 #atomicPoolPanel 分到的高度都吃满，
    动作多的时候依旧是内部滚动，不会把面板撑爆。 */
 :deep(.chiplist) { display:flex; flex-direction:column; gap:8px; max-height:420px; overflow-y:auto; }
-:deep(.chip) { display:flex; justify-content:space-between; align-items:center; gap:8px; background:var(--panel-2); border:1px solid var(--border-soft); border-radius:9px; padding:7px 9px; font-size:11.5px; }
+:deep(.chip) { display:flex; justify-content:space-between; align-items:center; gap:8px; background:var(--panel-2); border:1px solid var(--border-soft); border-radius:var(--ui-radius, 4px); padding:7px 9px; font-size:11.5px; }
 :deep(.chip button) { font-size:11px; padding:5px 9px; }
 /* 动作名太长时以前是直接在 chip 里换行，把右边的分类标签和按钮一起挤歪——改成单行省略号，
    鼠标悬停（title 属性）还能看到完整名字。 */
 :deep(.chip-info) { display:flex; align-items:center; gap:8px; min-width:0; flex:1; }
-:deep(.chip-dot) { width:10px; height:10px; border-radius:3px; flex-shrink:0; }
+:deep(.chip-dot) { width:10px; height:10px; border-radius:var(--ui-radius, 4px); flex-shrink:0; }
 :deep(.chip-name) { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 :deep(.chip-cat) { font-size:9.5px; padding:1px 6px; flex-shrink:0; }
 :deep(.chipbtns) { display:flex; align-items:center; gap:4px; flex-shrink:0; }
 :deep(.chip-used) { display:inline-flex; align-items:center; justify-content:center; width:20px; height:24px; flex-shrink:0; cursor:default; }
 :deep(.chip-used[hidden]) { display:none; }
-.dance-space-card { margin:8px 0 10px; padding:10px 12px; border:1px solid var(--border); border-radius:10px; background:var(--panel-2); }
+.dance-space-card { margin:8px 0 10px; padding:10px 12px; border:1px solid var(--border); border-radius:var(--ui-radius, 4px); background:var(--panel-2); }
 .dance-space-head { display:flex; align-items:flex-start; justify-content:space-between; gap:8px; }
 .dance-space-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-top:9px; }
-.dance-space-grid > div { padding:6px; border:1px solid var(--border-soft); border-radius:7px; background:var(--panel); }
+.dance-space-grid > div { padding:6px; border:1px solid var(--border-soft); border-radius:var(--ui-radius, 4px); background:var(--panel); }
 .dance-space-grid span { display:block; color:var(--text-faint); font-size:10px; }
 .dance-space-grid b { display:block; margin-top:3px; color:var(--text); font-size:12.5px; }
 .space-muted { color:var(--text-faint); font-size:10.5px; line-height:1.35; }
+.previewsplit { align-items:stretch; }
+.previewsplit.material-split .preview-column { flex:1 1 0; min-width:0; width:50% !important; }
+.previewsplit > :deep(.material-preview) { height:358px; }
+.material-library-column { flex:1 1 0; min-width:0; height:358px; }
+.material-library-panel { display:flex; flex-direction:column; min-height:0; height:100%; box-sizing:border-box; padding:10px; border:1px solid var(--border); border-radius:var(--ui-radius, 4px); background:var(--panel); overflow:hidden; }
+.rightstack > div > .material-library-panel { height:560px; margin-bottom:12px; }
+.material-library-panel #actionPool { flex:1; min-height:0; max-height:none; overflow:auto; }
+.material-library-panel .library-selected-preview { height:110px; flex:none; margin-bottom:8px; }
+.material-library-panel > input, .material-library-panel > .chiprow, .material-library-tools { flex-shrink:0; }
+.material-library-tools { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; font-size:12px; color:var(--text-dim); }
+:deep(.chip:has(.editor-card-preview)) { flex-wrap:wrap; }
+.music-track-name { flex-direction:column; gap:3px; justify-content:center; }
+.music-track-name button { color:var(--accent); background:var(--panel); border:1px solid var(--border); padding:3px 5px; border-radius:var(--ui-radius, 4px); cursor:pointer; font-size:10px; }
+#fullSongOverviewBlock { position:relative; left:var(--timeline-scroll-left,0px); width:var(--timeline-viewport-width,100%); box-sizing:border-box; z-index:20; padding:12px; border:0; border-top:1px solid #dce5f1; border-bottom:1px solid #dce5f1; border-radius:0; margin-bottom:8px; background:#eef3fa; box-shadow:inset 3px 0 0 #7097d8; isolation:isolate; }
+#overviewWrap > .field:has(#musicCombo) { width:420px; max-width:100%; }
+.seqtools-col { position:relative !important; top:auto !important; left:auto !important; width:100%; height:auto !important; flex-direction:row; flex-wrap:wrap; justify-content:center; gap:8px; padding:8px; box-sizing:border-box; margin:6px 0; }
+.seqtools-col .seqtool { flex:0 0 30px; width:30px; height:30px; max-height:30px; }
+.timeline-wrap .seqtools-col > .seqtool, .playhead-split-controls .seqtool { flex:0 0 auto; width:auto; padding:0 8px; font-size:12px; white-space:nowrap; }
+.playhead-split-controls { display:inline-flex; align-items:center; gap:0; flex:none; }
+.playhead-split-controls select { height:30px; padding:0 5px; border:1px solid #dfe4ed; border-radius:var(--ui-radius, 4px) 0 0 var(--ui-radius, 4px); color:#536074; background:#f5f7fb; font-size:12px; }
+.playhead-split-controls .seqtool { border-radius:0 var(--ui-radius, 4px) var(--ui-radius, 4px) 0 !important; margin-left:-1px; }
+.seqtools-col .seqtool, .track-size-presets button { display:inline-flex; align-items:center; justify-content:center; gap:4px; }
+.split-track-picker { position:relative; display:inline-flex; align-items:center; color:#536074; }
+.split-track-picker > :deep(svg) { position:absolute; left:6px; pointer-events:none; }
+.split-track-picker select { padding-left:24px; }
+.track-clear-btn { margin-top:4px; border:1px solid #d5ddea; border-radius:var(--ui-radius, 4px); background:#fff; color:#53627c; font-size:10px; padding:2px 5px; cursor:pointer; }
+.seqtools-col .music-split-tool { flex:0 0 auto; width:auto; padding:0 9px; font-size:12px; }
+.transition-toolbar { display:flex; align-items:center; justify-content:space-between; padding:10px 12px 4px; gap:12px; }
+.transition-toolbar > strong { font-size:13px; color:#344054; }
+.transition-action { display:inline-flex; align-items:center; gap:8px; min-height:34px; padding:0 12px; border:1px solid #a7dbbb; border-radius:var(--ui-radius, 4px); background:#ecf9f0; color:#21864d; cursor:pointer; }
+.transition-action.pending { background:#fff2e8; border-color:#f5b78b; color:#cf6427; }
+.transition-action b { font-size:13px; }
+.transition-action span { font-size:11px; padding-left:8px; border-left:1px solid currentColor; }
+.transition-action:disabled { cursor:default; opacity:1; }
+.transition-action:not(:disabled):hover { filter:brightness(.97); }
+.beat-controls { justify-content:center; }
+.track-size-presets { display:flex; align-items:center; justify-content:center; gap:5px; font-size:12px; }
+.track-size-presets button { padding:4px 12px; border:1px solid var(--border); border-radius:var(--ui-radius, 4px); background:var(--panel); color:var(--text-dim); cursor:pointer; }
+.track-size-presets button[aria-pressed="true"] { background:var(--accent); border-color:var(--accent); color:white; }
+@media(max-width:1000px) { .previewsplit.material-split { flex-wrap:wrap; } .previewsplit.material-split .preview-column { flex-basis:100%; } .previewsplit :deep(.material-preview) { flex-basis:100%; } }
+</style>
+
+<style scoped>
+/* Compact editing surface, matching the reference timeline. */
+.timeline-wrap { border:1px solid #e1e5ed; border-radius:var(--ui-radius, 4px); background:#fff; padding:0; overflow:hidden; }
+.timeline-wrap .seqtools-col { border:0; border-bottom:1px solid #e1e5ed; border-radius:0; margin:0; padding:8px 12px; background:#fafbfc; gap:8px; }
+.timeline-wrap .seqtool { border:1px solid #dfe4ed; border-radius:var(--ui-radius, 4px); background:#fff; color:#536074; font-size:13px; box-shadow:none; }
+.timeline-wrap .seqtool:disabled { opacity:.4; }
+.timeline-wrap .seqtools-col > .track-size-presets { margin:0 0 0 8px; padding-left:12px; border-left:1px solid #e1e5ed; flex-shrink:0; gap:3px; }
+.timeline-wrap #actionLane, .timeline-wrap #zoomLane { height:var(--editor-track-height,56px) !important; }
+.timeline-wrap .track-row:has(#actionLane), .timeline-wrap #danceMusicTrackRow { min-height:0; }
+.timeline-wrap .track-row:has(#actionLane) .track-name, .timeline-wrap #danceMusicTrackRow .track-name { min-height:0; }
+.timeline-wrap :deep(#actionLane .track-block) { height:calc(var(--editor-track-height,56px) - 10px) !important; }
+.timeline-wrap .track-size-presets > span { font-size:11px; color:#64748b; margin-right:5px; }
+.timeline-wrap .track-size-presets > button { height:28px; padding:0 10px; font-size:12px; border-radius:var(--ui-radius, 4px); }
+.timeline-wrap .beat-controls { padding:0 12px; }
+.timeline-wrap .beat-track-scroll { scrollbar-width:none; }
+.timeline-wrap .beat-track-scroll::-webkit-scrollbar { display:none; }
+.timeline-wrap .track-row { border-color:#e3e6ed; border-left:0; border-right:0; }
+.timeline-wrap .track-name { position:sticky; left:0; z-index:16; padding-left:16px; background:#f8f9fb; color:#344054; font-size:12px; font-weight:600; }
+.timeline-wrap #danceMusicTrackRow .track-name { border-left:3px solid #66b85c; padding-left:13px; }
+.timeline-wrap .track-row:has(#actionLane) .track-name { border-left:3px solid #8062da; padding-left:13px; }
+.action-lane-content { position:absolute; inset:0; }
+.timeline-wrap #actionLane, .timeline-wrap #zoomLane { background:repeating-linear-gradient(90deg,#f1f4f8 0 var(--time-band-width,40px),#f5f6f8 var(--time-band-width,40px) calc(var(--time-band-width,40px) * 2)); }
+.timeline-wrap #gridOverlay { display:none; }
+.timeline-wrap .track-row:not(.ruler-row):not(.beat-ruler-row) { border-top-color:#e7ebf1; border-bottom-color:transparent; }
+.timeline-wrap .ruler-lane { background:#f8f9fb; font-size:10px; }
+.timeline-wrap :deep(#actionLane .track-block) { top:5px; height:44px; border:1px solid var(--clip-edge); border-radius:var(--ui-radius, 4px); background:linear-gradient(180deg,var(--clip-fill),var(--clip-soft)) !important; color:var(--clip-ink) !important; box-shadow:none; }
+.timeline-wrap :deep(#actionLane .track-block.selected) { border-color:#f26b3a; box-shadow:inset 0 0 0 1px #f26b3a,0 0 0 2px #f26b3a22; }
+.retarget-model-picker { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; padding:3px; background:#f3f4f6; border-radius:var(--ui-radius, 4px); }
+.retarget-model-picker .mbtn { min-width:0; display:flex; flex-direction:column; align-items:center; gap:3px; padding:10px 3px; border:1px solid transparent; border-radius:var(--ui-radius, 4px); background:transparent; color:#1f2937; }
+.retarget-model-picker .mbtn.active { border-color:#647bff; background:#fff; box-shadow:0 1px 5px #526bff22; }
+.retarget-model-picker svg { width:64px; height:78px; }
+.retarget-model-picker b { font-size:15px; }
+.retarget-model-picker span { color:#7c8595; font-size:11px; }
+.retarget-model-note { margin:10px 0; font-size:12px; line-height:1.6; color:#e17b30; }
+.retarget-generate { width:100%; min-height:36px; border-radius:var(--ui-radius, 4px); background:#4c63ff; }
+.retarget-results { container:retarget-results / inline-size; }
+.retarget-results .retarget-result-row:last-child { margin-bottom:0; }
+.retarget-result-row { display:flex; align-items:center; gap:5px; margin-bottom:8px; padding:8px 6px; border:1px solid #e1e5ed; border-radius:var(--ui-radius, 4px); background:#f9fafb; font-size:12px; }
+.retarget-result-row svg { width:24px; height:34px; flex:none; }
+.retarget-result-row > span { flex:1; min-width:0; color:#64748b; }
+.retarget-result-row small { margin-inline-start:auto; padding:2px 5px; white-space:nowrap; background:#f0f1f3; color:#64748b; }
+.retarget-result-row small.ready { background:#edfbe9; color:#48a638; }
+.retarget-result-row .btn { flex:none; padding:3px 6px; white-space:nowrap; color:#536dfe; border-color:#bcc8ff; }
+.retarget-result-row .btn:disabled { opacity:.4; cursor:not-allowed; }
+@container retarget-results (max-width:205px) {
+  .retarget-result-row { gap:3px; padding-inline:5px; }
+  .retarget-result-row svg { width:16px; }
+  .retarget-result-row:has(.retarget-refine-button) > span { display:none; }
+  .retarget-result-row .btn { padding-inline:4px; }
+}
+.timeline-wrap :deep(#actionLane .blocklabel), .timeline-wrap :deep(#actionLane .blockdur) { color:var(--clip-ink); }
+.timeline-wrap :deep(.music-clip) { top:5px; height:calc(var(--editor-track-height,56px) - 10px); box-sizing:border-box; border:1px solid #93c983; border-radius:var(--ui-radius, 4px); background:#f1f8ed; color:#354a31; }
+.timeline-wrap :deep(.music-clip .cliplabel) { color:#354a31; top:2px; font-size:10px; line-height:14px; }
+.timeline-wrap :deep(.music-clip .clip-wave) { top:18px; bottom:5px; gap:2px; align-items:center; justify-content:space-between; opacity:1; overflow:hidden; }
+.timeline-wrap :deep(.music-clip .clip-wave .wb) { background:#76a86b; width:1px; flex:1 0 1px; min-height:1px; max-height:82%; border-radius:var(--ui-radius, 4px); }
+.timeline-wrap :deep(.music-clip .clip-wave)::before { display:none; }
+.timeline-wrap .lane-empty-hint { color:#8490a3; font-size:11px; }
+.timeline-wrap #actionLaneEmptyHint { inset:6px 8px; justify-content:flex-start; text-align:left; padding:0 10px; gap:8px; border-radius:var(--ui-radius, 4px); background:linear-gradient(90deg,rgba(255,210,166,.24) 0%,rgba(255,210,166,.12) 18%,rgba(255,210,166,0) 38%); white-space:nowrap; overflow:hidden; }
+.timeline-wrap #actionLaneEmptyHint::before { width:16px; height:16px; margin-right:0; background:#f26b3a; font-size:11px; }
+.timeline-wrap #actionLaneEmptyHint strong { font-size:12.5px; font-weight:700; color:var(--text-dim,#475569); }
+.timeline-wrap #actionLaneEmptyHint > span { font-size:11.5px; color:var(--text-faint); }
+.timeline-wrap #actionLaneEmptyHint > strong,
+.timeline-wrap #zoomLaneEmptyHint > .lz-title { flex:0 0 5em; width:5em; margin-right:2px; font-size:12.5px; }
+.timeline-wrap #actionLaneEmptyHint .library-hint-link { margin-left:0; }
+.timeline-wrap #actionLaneEmptyHint, .timeline-wrap #zoomLaneEmptyHint {
+  position:absolute; left:var(--empty-hint-left,8px); right:auto; top:6px; bottom:auto;
+  width:var(--empty-hint-width); height:calc(100% - 12px); margin-left:0;
+  box-sizing:border-box; z-index:5;
+}
+.library-hint-link { pointer-events:auto; margin:0 5px; vertical-align:middle; }
+.timeline-wrap #zoomWave { display:none; }
+.timeline-wrap #zoomLaneEmptyHint { pointer-events:auto; z-index:5; }
+.timeline-wrap .playhead-overlay { background:#e5544b; box-shadow:none; }
+.timeline-wrap .playhead-handle { top:2px; width:14px; height:16px; border:0; border-radius:var(--ui-radius, 4px); background:#e5544b; }
+.timeline-wrap .playhead-tc { bottom:auto; top:0; left:20px; transform:none; margin:0; display:none; }
+.timeline-wrap .playhead-handle:hover .playhead-tc { display:block; }
+.timeline-wrap .playhead-tc { background:#e5544b; border-radius:var(--ui-radius, 4px); font-size:10px; }
+.timeline-wrap .music-track-name { align-items:flex-start; gap:5px; padding-left:10px !important; }
+.music-track-buttons { display:flex; align-items:center; gap:2px; }
+.music-track-buttons svg { display:block; }
+.music-track-name .music-track-buttons button { height:20px; min-width:16px; padding:0 2px; font-size:9px; line-height:1; border:1px solid #d5ddea; border-radius:var(--ui-radius, 4px); background:#fff; color:#53627c; }
+.music-track-name .music-track-buttons button:hover { border-color:#859eea; color:#4264d7; }
+.preview-transport { flex:none; width:100%; padding:8px 10px; box-sizing:border-box; background:#f8fafc; border-top:1px solid #e2e7ef; }
+.preview-transport .transport-premiere { display:grid; grid-template-columns:auto minmax(0,1fr); grid-template-rows:12px 30px; align-items:center; gap:6px 8px; width:100%; padding:0; background:transparent; border:0; }
+.preview-transport #scrub { grid-row:1; grid-column:1 / -1; width:100%; margin:0; }
+.preview-transport .timeline-controls { grid-row:2; grid-column:2; justify-self:end; display:flex; align-items:center; justify-content:center; gap:4px; padding:0; }
+.preview-transport .timeline-controls .transport-skipbtn { flex:none; width:24px; height:24px; }
+.preview-transport .timeline-time-row { grid-row:2; grid-column:3; justify-self:end; }
+.preview-transport .transport-time { color:#64748b; font-size:10.5px; white-space:nowrap; }
+.preview-transport .timeline-time-row { grid-column:1; justify-self:start; min-width:max-content; white-space:nowrap; }
+.preview-transport .transition-action { grid-row:2; grid-column:3; justify-self:end; min-height:30px; padding:0 8px; gap:5px; }
+.preview-transport .transition-action b { font-size:12px; }
+.preview-transport #playBtn { background:#329a64; color:#fff; width:30px; height:30px; border-radius:50%; }
+.workflow-readonly .timeline-wrap :is(.seqtools-col,.track-row:not(.action-track-row),.action-track-row > .track-name,.action-lane-content,#actionLaneEmptyHint),
+.workflow-readonly .material-library-panel { opacity:.52; filter:grayscale(.75); }
+.workflow-readonly .timeline-wrap { position:relative; }
+.workflow-readonly .action-lane-content { clip-path:inset(0 0 0 var(--timeline-scroll-left,0px)); }
+.return-arrangement-btn { position:absolute; right:12px; top:10px; z-index:40; display:inline-flex; align-items:center; gap:5px; height:30px; padding:0 10px; border:1px solid var(--accent,#4c63ff); border-radius:4px; background:var(--panel,#fff); color:var(--accent,#4c63ff); font-size:12px; box-shadow:0 3px 12px #24375a18; opacity:0; pointer-events:none; transition:opacity .15s; cursor:pointer; }
+.timeline-wrap:hover > .return-arrangement-btn,.return-arrangement-btn:focus-visible { opacity:1; pointer-events:auto; }
+.workflow-readonly :deep(#zoomLane.music-two-tier) { min-height:40px; }
+.workflow-readonly :deep(#zoomLane > .music-source-half) { display:none; }
+.workflow-readonly :deep(#zoomLane.music-two-tier > :is(.music-clips,#zoomLaneEmptyHint,#zoomWave)) { top:0; height:100%; }
+#seqTransport { grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); }
+#seqTransport .timeline-controls { position:relative; grid-column:2; justify-self:center; }
+#seqTransport .timeline-time-row { grid-column:1; justify-self:start; min-width:0; max-width:100%; overflow:hidden; }
+#seqTransport .transport-time { overflow:hidden; text-overflow:ellipsis; }
+#seqTransport .audio-meter { position:absolute; left:calc(100% + 8px); top:50%; transform:translateY(-50%); }
+.preview-transport :is(#playBtn,#atomicPlayBtn) { width:30px; height:30px; border-radius:var(--ui-radius,4px); background:var(--ok,#4c9c70); }
+.preview-transport { container-type:inline-size; }
+@container (max-width:340px) {
+  #seqTransport { grid-template-columns:minmax(0,1fr); grid-template-rows:12px auto 30px; }
+  #seqTransport .timeline-time-row { grid-column:1; grid-row:2; justify-self:center; }
+  #seqTransport .timeline-controls { grid-column:1; grid-row:3; justify-self:center; }
+}
 </style>
